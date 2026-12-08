@@ -582,6 +582,7 @@ fn delete_cascade_from_a_char_parent_row_keeps_a_longer_text_child_row(db: TempD
     // child row 'abcdefg' that references no parent row. The rows are
     // inserted before the checks are on.
     let conn = db.connect_postgres();
+    conn.inner().set_foreign_keys_enabled(false);
     conn.execute(
         "CREATE TABLE p (k char(5) PRIMARY KEY);
          CREATE TABLE c (id int PRIMARY KEY, k text REFERENCES p (k) ON DELETE CASCADE);
@@ -608,6 +609,7 @@ fn delete_cascade_from_a_domain_parent_row_keeps_child_rows_that_the_domain_refu
     // fail the checks of the domains. The rows are inserted before the
     // checks are on.
     let conn = db.connect_postgres();
+    conn.inner().set_foreign_keys_enabled(false);
     conn.execute(
         "CREATE DOMAIN short_code AS bpchar CHECK (length(VALUE) <= 3);
          CREATE TABLE p1 (k short_code PRIMARY KEY);
