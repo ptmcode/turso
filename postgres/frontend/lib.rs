@@ -26,6 +26,7 @@ mod operators;
 mod options;
 mod pg_type;
 mod policies;
+mod predefined_roles;
 mod procs;
 mod resolve;
 mod role_keywords;

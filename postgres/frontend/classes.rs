@@ -53,6 +53,7 @@ use crate::namespace::acl::emit_grant_schemas;
 use crate::oids::emit_allocate_oid;
 pub(crate) use crate::oids::FIRST_NORMAL_OBJECT_ID;
 use crate::policies::{self, TablePolicies};
+use crate::predefined_roles::privileges_on_all_relations;
 use crate::roles::schema_roles;
 use crate::schema_init::{is_stored_catalog_table, TableInit};
 use crate::schema_state::{change_schema_state, emit_catalog_apply, schema_state};
@@ -822,7 +823,9 @@ pub(crate) fn owned_sequences(
 /// PUBLIC, together with those it gives the roles whose privileges the role
 /// inherits. A relation without a list has the default one, which gives the
 /// owner every privilege and no one else any. As in PostgreSQL, an owner
-/// that revoked a privilege from itself no longer has it. A table without a
+/// that revoked a privilege from itself no longer has it, and the
+/// predefined roles `pg_read_all_data` and `pg_write_all_data` give their
+/// privileges on every relation, whatever its list says. A table without a
 /// class row is one of the engine's own, such as `__turso_internal_authid`,
 /// and only a superuser uses it, because nothing says who else may.
 pub(crate) fn role_has_privilege(
@@ -841,10 +844,13 @@ pub(crate) fn role_has_privilege(
         return false;
     };
     let roles = schema_roles(schema);
+    let wanted = Privileges::named_on(class.relkind, &[privilege]);
+    if !wanted.is_empty() && privileges_on_all_relations(roles, role).contains(wanted) {
+        return true;
+    }
     let Some(acl) = &class.relacl else {
         return roles.has_privileges_of(role, class.relowner);
     };
-    let wanted = Privileges::named_on(class.relkind, &[privilege]);
     !wanted.is_empty() && acl.grants(&roles.oids_of_roles_used_by(role), wanted)
 }
 

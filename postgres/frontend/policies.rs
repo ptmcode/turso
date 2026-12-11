@@ -206,8 +206,7 @@ fn command_of_letter(letter: &str) -> Option<ast::PolicyCommand> {
 fn role_of_stored(id: i64) -> Option<RoleId> {
     match id {
         id if id == RoleId::PUBLIC.get() => Some(RoleId::PUBLIC),
-        id if id >= 0 => Some(RoleId::from_stored(id)),
-        _ => None,
+        id => crate::roles::role_id_of_stored(id),
     }
 }
 

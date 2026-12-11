@@ -39,6 +39,7 @@ use crate::catalog_writer::CatalogWriter;
 use crate::classes::class_catalog;
 use crate::error::sqlstate_error;
 use crate::namespace::acl::schemas_naming_role;
+use crate::predefined_roles::predefined_role_oid;
 use crate::schema_init::TableInit;
 use crate::schema_state::{change_schema_state, emit_catalog_apply};
 
@@ -145,7 +146,11 @@ impl RoleCatalog {
         membership_rows: &[Vec<Value>],
     ) -> turso_core::Result<()> {
         let memberships = Memberships::new(membership_rows)?;
-        let exists = |id| id == RoleId::SUPERUSER || self.roles.contains_key(&id);
+        let exists = |id| {
+            id == RoleId::SUPERUSER
+                || predefined_role_oid(id).is_some()
+                || self.roles.contains_key(&id)
+        };
         if let Some(membership) = memberships.iter().find(|membership| {
             !exists(membership.role) || !exists(membership.member) || !exists(membership.grantor)
         }) {
@@ -252,6 +257,18 @@ impl RoleCatalog {
         assert!(previous.is_none(), "role {} already exists", role.name);
         self.roles.insert(role.id, role);
     }
+}
+
+/// The role id that a catalog row stores for a role, such as the role of a
+/// membership: the superuser (0), a stored role's positive id, or the id of
+/// a predefined role. None for any other value, which a valid row does not
+/// store.
+pub(crate) fn role_id_of_stored(id: i64) -> Option<RoleId> {
+    if id >= 0 {
+        return Some(RoleId::from_stored(id));
+    }
+    let id = RoleId::from_stored(id);
+    predefined_role_oid(id).map(|_| id)
 }
 
 fn role_from_row(row: &[Value]) -> turso_core::Result<Role> {
@@ -417,13 +434,12 @@ pub(crate) fn translate_drop_role(
                         None,
                     ));
                 }
-                // The built-in superuser is not stored, so it is not found.
+                // The built-in superuser and the predefined roles are not
+                // stored, so they are not found, and the database system
+                // needs them.
                 roles.get(id)
             }
             Some(PgRole::DatabaseOwner) => None,
-            // tursopg does not have PostgreSQL's other predefined roles, but
-            // PostgreSQL would find them and refuse to drop them.
-            None if is_predefined_role(name) => None,
             None if if_exists => continue,
             None => return Err(crate::auth_members::role_does_not_exist(name)),
         };
@@ -467,29 +483,6 @@ pub(crate) fn translate_drop_role(
         emit_role_delete(program, &writer, role);
     }
     Ok(())
-}
-
-/// Whether `name` is one of PostgreSQL 18's predefined roles.
-fn is_predefined_role(name: &str) -> bool {
-    matches!(
-        name,
-        "pg_database_owner"
-            | "pg_read_all_data"
-            | "pg_write_all_data"
-            | "pg_monitor"
-            | "pg_read_all_settings"
-            | "pg_read_all_stats"
-            | "pg_stat_scan_tables"
-            | "pg_read_server_files"
-            | "pg_write_server_files"
-            | "pg_execute_server_program"
-            | "pg_signal_backend"
-            | "pg_checkpoint"
-            | "pg_maintain"
-            | "pg_use_reserved_connections"
-            | "pg_create_subscription"
-            | "pg_signal_autovacuum_worker"
-    )
 }
 
 /// What keeps role `role` from being dropped, one line per object, as

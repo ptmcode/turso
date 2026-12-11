@@ -37,6 +37,7 @@ use crate::catalog::{role_id_from_oid, role_name_by_oid, role_oid_by_name};
 use crate::catalog_table::catalog;
 use crate::catalog_writer::Duplicates;
 use crate::error::sqlstate_error;
+use crate::predefined_roles::privileges_on_all_schemas;
 use crate::roles::{schema_roles, RoleCatalog};
 use crate::schema_state::{change_schema_state, emit_catalog_apply, schema_state};
 use crate::session::undefined_schema;
@@ -253,7 +254,11 @@ pub(crate) fn role_has_schema_privileges(
         // entries and those of PUBLIC count.
         None => (vec![role], role == owner),
     };
-    let has_privilege = query
+    let has_privilege = role_id.is_some_and(|role| {
+        query
+            .privileges
+            .intersects(privileges_on_all_schemas(roles, role))
+    }) || query
         .privileges
         .iter()
         .any(|privilege| acl.grants(&acl_roles, privilege));
@@ -263,8 +268,9 @@ pub(crate) fn role_has_schema_privileges(
 /// Whether `role` has `privilege`, USAGE or CREATE, on `namespace`, as
 /// PostgreSQL's `object_aclcheck` decides: a superuser has every privilege,
 /// and any other role has those that the list gives it, PUBLIC, or a role
-/// whose privileges it inherits. The owner has no privilege that the list
-/// does not give it.
+/// whose privileges it inherits, and USAGE through `pg_read_all_data` or
+/// `pg_write_all_data`. The owner has no privilege that the list does not
+/// give it.
 pub(crate) fn role_has_namespace_privilege(
     schema: &Schema,
     namespace: NamespaceId,
@@ -276,6 +282,9 @@ pub(crate) fn role_has_namespace_privilege(
         return true;
     }
     let wanted = Privileges::named_of(Privileges::SCHEMA, &[privilege]);
+    if !wanted.is_empty() && privileges_on_all_schemas(roles, role).contains(wanted) {
+        return true;
+    }
     let (_, acl) = owner_and_acl(schema, namespace);
     !wanted.is_empty() && acl.grants(&acl_roles_of(roles, role), wanted)
 }
