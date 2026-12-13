@@ -2,6 +2,7 @@
 //! statements in tursopg with the type in PostgreSQL. Runs when PG_DSN names
 //! a PostgreSQL server.
 
+mod expressions;
 mod generator;
 mod live_pg;
 mod run;
