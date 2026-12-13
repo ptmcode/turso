@@ -3,7 +3,7 @@
 //! this statement's annotations. SQL identifiers cannot contain NUL.
 use super::{
     ast, exact_name, extract_key_columns, function_call, non_decimal_literal_as_decimal,
-    ParseError, ParseResult,
+    type_name_integer_typmods, type_size_of_modifiers, ParseError, ParseResult,
     PostgreSQLTranslator,
 };
 use pg_query::protobuf::{self as pg, node::Node};
@@ -23,6 +23,7 @@ pub enum Syntax {
         name: Vec<String>,
         variadic: bool,
     },
+    Cast(i32, ast::Type),
     Literal(i32),
     NamedArgument(String),
 }
@@ -73,6 +74,13 @@ impl PostgreSQLTranslator {
                 Some(Val::Bsval(b)) => Expr::Literal(Literal::Blob(b.bsval.clone())),
                 _ => return Ok(None),
             },
+            Node::TypeCast(c) => {
+                let t = c.type_name.as_ref().unwrap();
+                self.syntax_expr(
+                    Syntax::Cast(c.location, written_type(t)?),
+                    vec![operand(&c.arg)?],
+                )
+            }
             Node::FuncCall(f) => {
                 let name = self.syntax_name(Syntax::Function {
                     location: f.location,
@@ -130,4 +138,17 @@ impl PostgreSQLTranslator {
         annotations.push(syntax);
         name
     }
+}
+
+pub(super) fn written_type(t: &pg::TypeName) -> Result<ast::Type, ParseError> {
+    super::check_xml_type(t)?;
+    let modifiers = type_name_integer_typmods(t)?;
+    if modifiers.len() > 2 {
+        return Err(ParseError::not_supported("more than two type modifiers"));
+    }
+    Ok(ast::Type {
+        name: extract_key_columns(&t.names)?.join("\0"),
+        size: type_size_of_modifiers(&modifiers),
+        array_dimensions: t.array_bounds.len() as u32,
+    })
 }
