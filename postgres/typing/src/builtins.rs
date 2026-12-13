@@ -183,6 +183,14 @@ fn is_true_array(ty: &PgType) -> bool {
 }
 
 impl ResolverCatalog for Builtins {
+    fn argument_names(&self, oid: i64) -> Vec<String> {
+        PgProc::by_oid(oid as u32)
+            .and_then(|p| p.proargnames)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
     fn range(&self, oid: i64) -> Option<(i64, i64, i64)> {
         turso_pg_catalog::PG_RANGE
             .iter()
