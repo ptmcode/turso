@@ -448,9 +448,23 @@ fn expanded_regressions() {
 #[ignore = "requires PG_DSN"]
 fn assignments() {
     let cases = [
+        "UPDATE ty SET i=1 RETURNING row_number() OVER ()",
+        "UPDATE ty SET i=1 RETURNING generate_series(1,2)",
+        "UPDATE ty SET i=sum(i)",
+        "UPDATE ty SET i=row_number() OVER ()",
+        "UPDATE ty SET i=generate_series(1,2)",
+        "UPDATE ty SET i=1,i=2",
         "DELETE FROM ty RETURNING count(*)",
+        "UPDATE ty SET i=DEFAULT RETURNING i",
+        "UPDATE ty SET t=42 WHERE i=1 RETURNING t",
+        "UPDATE ty SET i=1 FROM ty b WHERE ty.i=b.i RETURNING *",
+        "UPDATE ty SET i=1 FROM ty b WHERE ty.i=b.i RETURNING b.i",
+        "UPDATE ty SET i=$1, t=i WHERE i=$2 RETURNING i, $1",
+        "UPDATE ty SET i=now() RETURNING i",
+        "UPDATE ty SET z=1",
         "DELETE FROM ty WHERE i=$1 RETURNING *",
         "DELETE FROM ty WHERE i RETURNING 'ok'",
+        "WITH x AS (SELECT 2 AS i) UPDATE ty SET i=x.i FROM x RETURNING ty.i",
     ];
     assert_eq!(
         run(
