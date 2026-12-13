@@ -110,11 +110,29 @@ impl Typer<'_> {
                 result.collation = coll;
                 Ok(result)
             }
+            Expr::Unary(ast::UnaryOperator::Not, e) => {
+                self.construct("not", 16, vec![self.boolean_argument(e, "NOT")?])
+            }
             Expr::Unary(op, e) => self.operator(
                 &[crate::execution::prefix_operator_name(op).unwrap().into()],
                 vec![self.typed(e)?],
                 false,
             ),
+            Expr::Binary(l, op @ (Op::And | Op::Or), r) => {
+                let (kind, name) = if *op == Op::And {
+                    ("and", "AND")
+                } else {
+                    ("or", "OR")
+                };
+                self.construct(
+                    kind,
+                    16,
+                    vec![
+                        self.boolean_argument(l, name)?,
+                        self.boolean_argument(r, name)?,
+                    ],
+                )
+            }
             Expr::Binary(l, Op::Is | Op::IsNot, r) => {
                 let l = self.typed(l)?;
                 let r = self.typed(r)?;
@@ -207,6 +225,11 @@ impl Typer<'_> {
                 Ok(self.record(*location, op))
             }
             Some(Syntax::ScalarArray(name)) => self.operator(name, self.list(args)?, true),
+            Some(Syntax::BooleanTest(_)) => self.construct(
+                "boolean test",
+                16,
+                vec![self.boolean(self.typed(&args[0])?)?],
+            ),
             _ => Err(Unsupported::Call.into()),
         }
     }
