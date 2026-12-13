@@ -17,6 +17,7 @@ pub enum CoercionPathType {
     Func(i64),
     RelabelType,
     CoerceViaIo,
+    Array,
 }
 
 pub fn coerce_type(
@@ -59,6 +60,7 @@ pub fn coerce_type(
 
     let coercion = match find_coercion_pathway(catalog, target_type_id, input_type_id, ccontext)? {
         CoercionPathType::None => None,
+        CoercionPathType::Array => return Err(Reason::Array),
         CoercionPathType::Func(func_id) => Some(ArgCoercion::Function(func_id)),
         CoercionPathType::CoerceViaIo => Some(ArgCoercion::ViaInputOutput),
         CoercionPathType::RelabelType => Some(ArgCoercion::Relabel),
@@ -316,7 +318,7 @@ pub fn find_coercion_pathway(
                 let elempathtype =
                     find_coercion_pathway(catalog, target_elem, source_elem, ccontext)?;
                 if elempathtype != CoercionPathType::None {
-                    return Err(Reason::Array);
+                    return Ok(CoercionPathType::Array);
                 }
             }
         }
