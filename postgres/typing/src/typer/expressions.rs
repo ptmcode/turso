@@ -39,6 +39,13 @@ impl Typer<'_> {
                     )?
                     .with_modifier(t.modifier.0))
             }
+            Expr::Id(n) | Expr::Name(n) => self.column(None, None, n.as_str()),
+            Expr::Qualified(t, n) => self.column(None, Some(t.as_str()), n.as_str()),
+            Expr::DoublyQualified(ns, t, n) => self.column(
+                Some(self.namespace(ns.as_str())?),
+                Some(t.as_str()),
+                n.as_str(),
+            ),
             Expr::Parameter(p) => {
                 let index = p.index.get();
                 let initial = match &p.kind {

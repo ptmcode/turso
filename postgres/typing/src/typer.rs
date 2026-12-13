@@ -12,6 +12,7 @@ use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, Typing
 mod calls;
 mod convert;
 mod expressions;
+mod query;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -196,7 +197,11 @@ impl TypedExpr {
 /// A bound expression before target-list conversion of unknown literals.
 pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> Result<TypedExpr> {
     let params = RefCell::default();
-    let level = Typer::new(catalog, inputs, &params);
+    let mut level = Typer::new(catalog, inputs, &params);
+    level.scopes.push(query::Scope::default());
+    for table in level.relations {
+        level.bind(table.clone())?;
+    }
     level.typed(expr)
 }
 
@@ -205,7 +210,9 @@ struct Typer<'a> {
     catalog: &'a dyn Catalog,
     read_literal: Option<ReadLiteral<'a>>,
     context: Option<&'a dyn TypingContext>,
+    relations: &'a [Relation],
     params: &'a RefCell<BTreeMap<u32, u32>>,
+    scopes: Vec<query::Scope>,
 }
 impl<'a> Typer<'a> {
     fn new(
@@ -224,7 +231,9 @@ impl<'a> Typer<'a> {
             catalog,
             read_literal: inputs.read_literal,
             context: inputs.bound,
+            relations: inputs.relations,
             params,
+            scopes: vec![],
         }
     }
     fn node(&self, kind: Kind, oid: i64, children: Vec<TypedExpr>) -> Result<TypedExpr> {
