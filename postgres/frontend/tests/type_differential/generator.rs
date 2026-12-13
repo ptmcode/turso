@@ -260,7 +260,7 @@ struct ColumnSpec {
 #[derive(Clone)]
 pub struct Overload {
     pub oid: u32,
-    pub name: &'static str,
+    pub name: String,
     pub args: Vec<i64>,
     pub result: i64,
     pub operator: bool,
@@ -951,12 +951,12 @@ impl Generator {
         }
         if overload.operator {
             return match args.as_slice() {
-                [only] => Some(self.prefix_operator(overload.name, only)),
-                [left, right] => Some(self.binary_operator(overload.name, left, right)),
+                [only] => Some(self.prefix_operator(&overload.name, only)),
+                [left, right] => Some(self.binary_operator(&overload.name, left, right)),
                 _ => None,
             };
         }
-        let name = overload.name;
+        let name = &overload.name;
         let (distinct, within_group_split, order_by, filter, over) =
             self.call_modifiers(overload, depth);
         let argument_text = match within_group_split {
@@ -1182,7 +1182,7 @@ impl Generator {
         for row in PG_PROC.iter().filter(|row| is_candidate(row, executes)) {
             overloads.push(Overload {
                 oid: row.oid,
-                name: row.proname,
+                name: row.proname.into(),
                 args: row.proargtypes.iter().map(|&t| i64::from(t)).collect(),
                 result: i64::from(row.prorettype),
                 operator: false,
@@ -1201,7 +1201,7 @@ impl Generator {
                 .collect();
             overloads.push(Overload {
                 oid: 0,
-                name: row.oprname,
+                name: row.oprname.into(),
                 args,
                 result: i64::from(row.oprresult),
                 operator: true,
