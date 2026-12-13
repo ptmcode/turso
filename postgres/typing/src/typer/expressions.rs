@@ -39,6 +39,15 @@ impl Typer<'_> {
                     )?
                     .with_modifier(t.modifier.0))
             }
+            Expr::Parameter(p) => {
+                let index = p.index.get();
+                let initial = match &p.kind {
+                    ast::ParameterKind::Declared(t) => self.named_type(t)?.id.0,
+                    _ => UNKNOWNOID as u32,
+                };
+                let oid = *self.params.borrow_mut().entry(index).or_insert(initial);
+                self.node(Kind::Parameter(index), i64::from(oid), vec![])
+            }
             Expr::Parenthesized(items) if items.len() == 1 => self.typed(&items[0]),
             Expr::Parenthesized(items) => self.node(Kind::Row, RECORDOID, self.list(items)?),
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),

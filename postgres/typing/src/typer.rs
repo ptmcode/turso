@@ -6,9 +6,11 @@ use crate::{
     resolve::{self, catalog::*, ResolveError},
     Catalog, Error, Unsupported,
 };
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, TypingContext};
 
+mod calls;
+mod convert;
 mod expressions;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -193,7 +195,8 @@ impl TypedExpr {
 
 /// A bound expression before target-list conversion of unknown literals.
 pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> Result<TypedExpr> {
-    let level = Typer::new(catalog, inputs);
+    let params = RefCell::default();
+    let level = Typer::new(catalog, inputs, &params);
     level.typed(expr)
 }
 
@@ -202,13 +205,26 @@ struct Typer<'a> {
     catalog: &'a dyn Catalog,
     read_literal: Option<ReadLiteral<'a>>,
     context: Option<&'a dyn TypingContext>,
+    params: &'a RefCell<BTreeMap<u32, u32>>,
 }
 impl<'a> Typer<'a> {
-    fn new(catalog: &'a dyn Catalog, inputs: Inputs<'a>) -> Self {
+    fn new(
+        catalog: &'a dyn Catalog,
+        inputs: Inputs<'a>,
+        params: &'a RefCell<BTreeMap<u32, u32>>,
+    ) -> Self {
+        params.borrow_mut().extend(
+            inputs
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| (i as u32 + 1, if t == 0 { UNKNOWNOID as u32 } else { t })),
+        );
         Self {
             catalog,
             read_literal: inputs.read_literal,
             context: inputs.bound,
+            params,
         }
     }
     fn node(&self, kind: Kind, oid: i64, children: Vec<TypedExpr>) -> Result<TypedExpr> {
@@ -280,6 +296,18 @@ impl<'a> Typer<'a> {
             argument_types,
             children,
         })
+    }
+    fn type_row(&self, id: i64) -> Result<TypeRow> {
+        self.catalog
+            .pg_type(id)
+            .ok_or_else(|| Unsupported::TypeName.into())
+    }
+    fn array_type(&self, elem: i64) -> Result<i64> {
+        let oid = self.type_row(elem)?.array_type;
+        if oid == 0 {
+            return Err(reject("42704", "array type"));
+        }
+        Ok(oid)
     }
 }
 
