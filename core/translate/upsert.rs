@@ -205,6 +205,7 @@ pub fn resolve_upsert_target(
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         }],
         vec![],
     );
@@ -375,6 +376,7 @@ pub fn bind_do_update(
         rowid_referenced: false,
         outer_join_may_null_extend: false,
         scope_depth: 0,
+        readable_columns: None,
     });
     let pseudo_tables = [excluded];
     let query = QueryBindContext::default();

@@ -299,13 +299,14 @@ pub fn translate_insert(
     }
     validate(table_name.as_str(), resolver, &table, namespace, connection)?;
     let lowercase_name = table.legacy_name_ref();
-    roles::check_write_privileges(
+    check_insert_privilege(
         resolver,
         connection,
         namespace,
+        &table,
         &lowercase_name,
-        ast::Privilege::Insert,
-        false,
+        &columns,
+        &body,
     )?;
     roles::hide_constraint_values_from_role_without_select(
         program,
@@ -392,19 +393,15 @@ pub fn translate_insert(
         &scope,
         connection,
     )?;
-    let reads_columns = updates_on_conflict
-        || upsert_actions
-            .iter()
-            .any(|(_, _, upsert)| upsert.index.is_some())
-        || roles::reads_columns_of(
-            table_references.joined_tables()[0].internal_id,
-            result_columns.iter().map(|column| &column.expr),
-            &returning_subqueries,
-        )?;
-    check_upsert_privileges(
+    let returning_reads = roles::columns_read_of(
+        table_references.joined_tables()[0].internal_id,
+        result_columns.iter().map(|column| &column.expr),
+        &returning_subqueries,
+    )?;
+    let reads_columns = check_upsert_privileges(
         &table_references,
         &upsert_actions,
-        reads_columns,
+        returning_reads,
         resolver,
         connection,
     )?;
@@ -2100,47 +2097,167 @@ fn emit_notnulls(
     Ok(())
 }
 
+/// Checks that the role of the statement has INSERT on `table`, or on each
+/// column that the INSERT gives a value to, as in PostgreSQL. `columns` is
+/// the column list of the statement and `body` its source.
+fn check_insert_privilege(
+    resolver: &Resolver,
+    connection: &Arc<crate::Connection>,
+    namespace: NamespaceRef,
+    table: &Table,
+    name: &str,
+    columns: &[ast::Name],
+    body: &InsertBody,
+) -> Result<()> {
+    let insert = ast::Privilege::Insert;
+    let Err(denied) = roles::check_privilege(resolver, connection, namespace, name, insert, || {
+        Object::Table(name.to_string())
+    }) else {
+        return Ok(());
+    };
+    let check_columns = |written: &[usize]| {
+        roles::check_privilege_on_columns(
+            resolver,
+            connection,
+            namespace,
+            name,
+            table.columns(),
+            insert,
+            written,
+        )
+    };
+    if !columns.is_empty() {
+        let written: Option<Vec<usize>> = columns
+            .iter()
+            .map(|column| {
+                let column = table.ident_rules().key(column.as_str());
+                table.get_column_by_name(&column).map(|(index, _)| index)
+            })
+            .collect();
+        return match written {
+            Some(written) => check_columns(&written),
+            // The statement names a column that the table does not have.
+            None => Err(denied),
+        };
+    }
+    let value_count = match body {
+        InsertBody::DefaultValues => 0,
+        InsertBody::Select(select, _) => match &select.body.select {
+            OneSelect::Values(rows) if select.body.compounds.is_empty() => {
+                rows.first().map_or(0, Vec::len)
+            }
+            _ => {
+                // The number of values is known only once the query is
+                // planned. A role with INSERT on no column fails as before.
+                check_columns(&[])?;
+                return Err(LimboError::NotSupported(
+                    "INSERT from a query without a column list is not supported for a role \
+                     that has INSERT only on some columns of the table"
+                        .to_string(),
+                ));
+            }
+        },
+    };
+    let written: Vec<usize> = table
+        .columns()
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| !column.hidden() && !column.is_generated())
+        .map(|(index, _)| index)
+        .take(value_count)
+        .collect();
+    check_columns(&written)
+}
+
 /// Checks the privileges an INSERT needs besides INSERT, as in PostgreSQL:
-/// UPDATE for ON CONFLICT DO UPDATE, and SELECT when `reads_columns` says
-/// that RETURNING reads the table's columns, ON CONFLICT names the columns
-/// that conflict, or DO UPDATE reads the row that conflicts.
+/// UPDATE on the columns that ON CONFLICT DO UPDATE sets, and SELECT on the
+/// columns that the statement reads. `returning_reads` are the columns that
+/// RETURNING reads. ON CONFLICT reads the columns that conflict, and DO
+/// UPDATE reads the row that conflicts.
+///
+/// Returns whether the statement reads the columns of the table.
 fn check_upsert_privileges(
     table_references: &TableReferences,
     upsert_actions: &[(ResolvedUpsertTarget, BranchOffset, Box<Upsert>)],
-    reads_columns: bool,
+    returning_reads: roles::ColumnsRead,
     resolver: &Resolver,
     connection: &Arc<crate::Connection>,
-) -> Result<()> {
-    let updates = upsert_actions
-        .iter()
-        .any(|(_, _, upsert)| matches!(upsert.do_clause, ast::UpsertDo::Set { .. }));
-    if !updates && !reads_columns {
-        return Ok(());
-    }
+) -> Result<bool> {
     let target = &table_references.joined_tables()[0];
     let name = target.table.legacy_name_ref();
-    let object = || Object::Table(name.to_string());
-    if updates {
-        roles::check_privilege(
+    let columns = target.table.columns();
+    let mut reads_conflicting_row = false;
+    for (_, _, upsert) in upsert_actions {
+        reads_conflicting_row |= upsert.index.is_some();
+        let ast::UpsertDo::Set { sets, .. } = &upsert.do_clause else {
+            continue;
+        };
+        reads_conflicting_row = true;
+        // A name that is not a column of the table fails when DO UPDATE is
+        // bound.
+        let written: Vec<usize> = sets
+            .iter()
+            .flat_map(|set| &set.col_names)
+            .filter_map(|column| {
+                let column = target.table.ident_rules().key(column.as_str());
+                target
+                    .table
+                    .get_column_by_name(&column)
+                    .map(|(index, _)| index)
+            })
+            .collect();
+        roles::check_privilege_on_columns(
             resolver,
             connection,
             target.namespace,
             &name,
+            columns,
             ast::Privilege::Update,
-            object,
+            &written,
         )?;
     }
-    if reads_columns {
-        roles::check_privilege(
+    if !reads_conflicting_row {
+        roles::check_column_reads(
             resolver,
             connection,
             target.namespace,
             &name,
-            ast::Privilege::Select,
-            object,
+            columns,
+            &returning_reads,
         )?;
+        return Ok(returning_reads.any());
     }
-    Ok(())
+    // FIXME(pg-column-privileges): PostgreSQL needs SELECT only on the columns
+    // that ON CONFLICT names and that DO UPDATE reads from the row that
+    // conflicts and from `excluded`. DO UPDATE is bound when its code is
+    // emitted, after this check, so the columns are not known here, and the
+    // statement needs SELECT on the table as a whole. The check of the columns
+    // would replace the refusal below once the columns are known here.
+    let select = ast::Privilege::Select;
+    let Err(denied) = roles::check_privilege(
+        resolver,
+        connection,
+        target.namespace,
+        &name,
+        select,
+        || Object::Table(name.to_string()),
+    ) else {
+        return Ok(true);
+    };
+    let has_select_on_a_column = target.table.btree().is_some_and(|table| {
+        matches!(
+            roles::check_table_read(resolver, connection, target.namespace, &table),
+            Ok(Some(_))
+        )
+    });
+    if has_select_on_a_column {
+        return Err(LimboError::NotSupported(
+            "ON CONFLICT with a conflict target or DO UPDATE is not supported for a role \
+             that has SELECT only on some columns of the table"
+                .to_string(),
+        ));
+    }
+    Err(denied)
 }
 
 struct BoundInsertResult {
@@ -3739,12 +3856,18 @@ fn translate_virtual_table_insert(
         scope,
         connection,
     )?;
-    let reads_columns = roles::reads_columns_of(
+    let returning_reads = roles::columns_read_of(
         table_references.joined_tables()[0].internal_id,
         result_columns.iter().map(|column| &column.expr),
         &returning_subqueries,
     )?;
-    check_upsert_privileges(&table_references, &[], reads_columns, resolver, connection)?;
+    check_upsert_privileges(
+        &table_references,
+        &[],
+        returning_reads,
+        resolver,
+        connection,
+    )?;
 
     let returning_buffer = if result_columns.is_empty() {
         None
@@ -3993,6 +4116,7 @@ fn plan_insert_returning(
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         }],
         vec![],
     );

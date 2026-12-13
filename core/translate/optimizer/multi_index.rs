@@ -1262,6 +1262,7 @@ mod tests {
             namespace: NamespaceRef::root_of(MAIN_DB_ID),
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
             indexed: None,
         }
     }

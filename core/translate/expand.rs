@@ -1526,7 +1526,7 @@ fn parenthesized_join_output_columns(
     for (table_id, column_index) in used_columns {
         select_plan
             .table_references
-            .mark_column_used(table_id, column_index);
+            .mark_column_used(table_id, column_index)?;
     }
 
     let (mut columns, column_types) =
@@ -1914,6 +1914,7 @@ fn add_recursive_input_table(
         indexed: None,
         plan_estimate: None,
         row_filter: None,
+        readable_columns: None,
     });
 }
 
@@ -1937,6 +1938,7 @@ fn add_schema_table(
     let alias =
         maybe_alias.map(|a| normalize_ident(resolver.schema().ident_rules(), a.name().as_str()));
     let internal_id = program.table_reference_counter.next();
+    let mut readable_columns = None;
     let tbl_ref = if let Table::Virtual(tbl) = table {
         if let VirtualTableType::Pragma(pragma) = &tbl.vtab_type {
             roles::check_pragma_function(resolver, &pragma.pragma_name)?;
@@ -1948,14 +1950,7 @@ fn add_schema_table(
         if !args.is_empty() {
             crate::bail_parse_error!("'{}' is not a function", table_name.as_str());
         }
-        roles::check_privilege(
-            resolver,
-            connection,
-            namespace,
-            &table.name.key(),
-            ast::Privilege::Select,
-            || Object::Table(table.name.key()),
-        )?;
+        readable_columns = roles::check_table_read(resolver, connection, namespace, table)?;
         match resolver.table_overlay(namespace, table.name.as_str()) {
             Some(overlay) => {
                 // The statement reads the overlay, and its cursor reads the
@@ -2000,6 +1995,7 @@ fn add_schema_table(
         indexed,
         plan_estimate: None,
         row_filter: None,
+        readable_columns,
     });
     Ok(())
 }
@@ -2229,6 +2225,7 @@ fn add_materialized_view_table(
         indexed: None,
         plan_estimate: None,
         row_filter: None,
+        readable_columns: None,
     });
     Ok(())
 }
@@ -2505,13 +2502,11 @@ fn plan_join_constraint(
                     );
 
                     for (left_table_id, left_col_idx) in left_column.source_columns {
-                        table_references.mark_column_used(left_table_id, left_col_idx);
+                        table_references.mark_column_used(left_table_id, left_col_idx)?;
                     }
-                    let right_table: &mut JoinedTable = table_references
-                        .joined_tables_mut()
-                        .get_mut(cur_table_idx)
-                        .unwrap();
-                    right_table.mark_column_used(right_col_idx);
+                    let right_table_id =
+                        table_references.joined_tables()[cur_table_idx].internal_id;
+                    table_references.mark_column_used(right_table_id, right_col_idx)?;
                     out_where_clause.push(WhereTerm {
                         expr,
                         origin: WhereTermOrigin::Join(join_origin),
@@ -2753,7 +2748,7 @@ pub(super) fn expand_star(
         }
     }
     for (table_id, column_index) in used_columns {
-        table_references.mark_column_used(table_id, column_index);
+        table_references.mark_column_used(table_id, column_index)?;
     }
     Ok(())
 }
@@ -2880,7 +2875,7 @@ pub(crate) fn append_table_star(
         ));
     }
     for (table_id, column_index) in used_columns {
-        table_references.mark_column_used(table_id, column_index);
+        table_references.mark_column_used(table_id, column_index)?;
     }
     Ok(true)
 }

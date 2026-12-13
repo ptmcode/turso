@@ -1925,6 +1925,41 @@ pub struct JoinedTable {
     /// condition, so no expression of the query sees a row it fails.
     /// Boxed because only tables with row-level security have this condition.
     pub row_filter: Option<Box<ast::Expr>>,
+    /// The columns that the statement may read, for a table that the role of
+    /// the statement may not read as a whole. None when it may read every
+    /// column, and for a table that a statement writes, whose privileges
+    /// depend on what the statement does with each column.
+    pub readable_columns: Option<Arc<ReadableColumns>>,
+}
+
+/// The columns of a table that the role of a statement may read, when its
+/// privileges are on single columns and not on the table as a whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadableColumns {
+    /// The name of the table, for the error.
+    table: String,
+    columns: ColumnUsedMask,
+}
+
+impl ReadableColumns {
+    pub fn new(table: String, columns: ColumnUsedMask) -> Self {
+        Self { table, columns }
+    }
+
+    /// Fails with a permission error if the statement may not read the column
+    /// at `column_index`.
+    fn check_column(&self, column_index: usize) -> Result<()> {
+        if self.columns.get(column_index) {
+            return Ok(());
+        }
+        Err(self.denial())
+    }
+
+    /// The error for a read of a value that is not one of these columns, such
+    /// as the rowid or the whole row.
+    fn denial(&self) -> crate::LimboError {
+        crate::translate::roles::table_read_denied(&self.table)
+    }
 }
 
 /// Cost and row estimates for one table in a selected join plan.
@@ -1984,6 +2019,9 @@ pub struct OuterQueryReference {
     /// bound with, but it is not bound again, so these depths are not read.
     /// Code after binding finds a table by its `internal_id`.
     pub scope_depth: usize,
+    /// The columns that the statement may read, as
+    /// [`JoinedTable::readable_columns`] has them.
+    pub readable_columns: Option<Arc<ReadableColumns>>,
 }
 
 impl OuterQueryReference {
@@ -2431,28 +2469,56 @@ impl TableReferences {
     }
 
     /// Marks a column as used; used means that the column is referenced in the query.
-    pub fn mark_column_used(&mut self, internal_id: TableInternalId, column_index: usize) {
+    ///
+    /// This is how an expression of the statement reads a column, so it fails
+    /// with a permission error when the role of the statement may not read
+    /// the column. Code that reads a column for the engine, as a row filter of
+    /// row-level security does, marks the column on the table itself.
+    pub fn mark_column_used(
+        &mut self,
+        internal_id: TableInternalId,
+        column_index: usize,
+    ) -> Result<()> {
         if let Some(joined_table) = self.find_joined_table_by_internal_id_mut(internal_id) {
+            if let Some(readable) = &joined_table.readable_columns {
+                readable.check_column(column_index)?;
+            }
             joined_table.mark_column_used(column_index);
         } else if let Some(outer_query_ref) =
             self.find_outer_query_ref_by_internal_id_mut(internal_id)
         {
-            outer_query_ref
-                .mark_column_used(column_index)
-                .expect("TODO: alloc error");
+            if let Some(readable) = &outer_query_ref.readable_columns {
+                readable.check_column(column_index)?;
+            }
+            outer_query_ref.mark_column_used(column_index)?;
         } else {
             panic!("table with internal id {internal_id} not found in table references");
         }
+        Ok(())
     }
 
     /// Marks the rowid of a table as referenced. This is tracked separately
     /// from column usage because rowid is not a real column.
-    pub fn mark_rowid_referenced(&mut self, internal_id: TableInternalId) {
-        if let Some(outer_query_ref) = self.find_outer_query_ref_by_internal_id_mut(internal_id) {
+    ///
+    /// Fails with a permission error when the role of the statement may read
+    /// only some columns of the table: no privilege on a column lets a role
+    /// read the rowid.
+    pub fn mark_rowid_referenced(&mut self, internal_id: TableInternalId) -> Result<()> {
+        if let Some(joined_table) = self.find_joined_table_by_internal_id(internal_id) {
+            // For joined tables, rowid references don't need special tracking
+            // since correlated subquery detection only looks at outer_query_refs.
+            if let Some(readable) = &joined_table.readable_columns {
+                return Err(readable.denial());
+            }
+        } else if let Some(outer_query_ref) =
+            self.find_outer_query_ref_by_internal_id_mut(internal_id)
+        {
+            if let Some(readable) = &outer_query_ref.readable_columns {
+                return Err(readable.denial());
+            }
             outer_query_ref.rowid_referenced = true;
         }
-        // For joined tables, rowid references don't need special tracking
-        // since correlated subquery detection only looks at outer_query_refs.
+        Ok(())
     }
 
     pub fn contains_table(&self, table: &Table) -> bool {
@@ -3553,6 +3619,7 @@ impl JoinedTable {
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         })
     }
 
@@ -3628,6 +3695,7 @@ impl JoinedTable {
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         }
     }
 
@@ -3673,6 +3741,7 @@ impl JoinedTable {
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         })
     }
 

@@ -16,11 +16,14 @@ use crate::sync::Arc;
 use crate::Connection;
 
 use crate::schema::type_key::TypeKey;
+use crate::schema::{BTreeTable, Column};
 use crate::security::permission::{Action, Object, PermissionDenied};
 use crate::security::roles::RoleId;
 use crate::translate::emitter::Resolver;
 use crate::translate::expr::{walk_expr, WalkControl};
-use crate::translate::plan::{NonFromClauseSubquery, SubqueryState};
+use crate::translate::plan::{
+    ColumnUsedMask, NonFromClauseSubquery, ReadableColumns, SubqueryState,
+};
 use crate::translate::row_security::translate_access_statement;
 use crate::vdbe::builder::ProgramBuilder;
 use crate::{bail_parse_error, AccessStatement, LimboError, RelationName, Result, MAIN_DB_ID};
@@ -448,30 +451,173 @@ pub(crate) fn check_privilege(
     )))
 }
 
-/// Checks the privileges that a write to table `name` of `namespace` needs:
-/// `privilege`, and SELECT too when `reads_columns` says that the statement
-/// reads the table's columns, as in PostgreSQL.
+/// Checks that the statement may read table `table` of `namespace` in its
+/// FROM clause. Returns None when its role has SELECT on the table. When the
+/// role has SELECT only on some columns, returns those columns: the statement
+/// then fails where it reads another column. Fails when the role has SELECT on
+/// no column. As in PostgreSQL, SELECT on one column is enough for a statement
+/// that reads no column, such as `SELECT count(*) FROM t`.
+pub(crate) fn check_table_read(
+    resolver: &Resolver,
+    connection: &Arc<Connection>,
+    namespace: NamespaceRef,
+    table: &BTreeTable,
+) -> Result<Option<std::sync::Arc<ReadableColumns>>> {
+    let name = table.name.key();
+    let Err(denied) = check_privilege(
+        resolver,
+        connection,
+        namespace,
+        &name,
+        ast::Privilege::Select,
+        || Object::Table(name.clone()),
+    ) else {
+        return Ok(None);
+    };
+    let readable = columns_with_privilege(
+        resolver,
+        connection,
+        namespace,
+        &name,
+        table.columns(),
+        ast::Privilege::Select,
+    )?;
+    if readable.is_empty() {
+        return Err(denied);
+    }
+    Ok(Some(std::sync::Arc::new(ReadableColumns::new(
+        name, readable,
+    ))))
+}
+
+/// The error for a read of table `name` by a role that may not read it.
+pub(crate) fn table_read_denied(name: &str) -> LimboError {
+    permission_denied(PermissionDenied::privilege(
+        Action::Read,
+        Object::Table(name.to_string()),
+    ))
+}
+
+/// Checks the privileges that a write to table `name` of `namespace` needs,
+/// as in PostgreSQL. `columns` are the columns of the table.
+///
+/// The statement needs `privilege` on the table, or on each of the columns at
+/// `written` that it gives a value to. When it gives no column a value, as
+/// `INSERT ... DEFAULT VALUES` does, the privilege on one column is enough.
+/// DELETE gives no column a value and has no privilege on columns, so
+/// `written` is empty for it.
+///
+/// The statement needs SELECT too when it reads the table's columns: on the
+/// table, or on each column of `read`.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn check_write_privileges(
     resolver: &Resolver,
     connection: &Arc<Connection>,
     namespace: NamespaceRef,
     name: &str,
+    columns: &[Column],
     privilege: ast::Privilege,
-    reads_columns: bool,
+    written: &[usize],
+    read: &ColumnsRead,
+) -> Result<()> {
+    check_privilege_on_columns(
+        resolver, connection, namespace, name, columns, privilege, written,
+    )?;
+    check_column_reads(resolver, connection, namespace, name, columns, read)
+}
+
+/// Checks that the role of the statement has `privilege` on table `name`, or
+/// on each of its columns at `used`. When `used` is empty, the privilege on
+/// one column is enough. [check_write_privileges] describes this rule for the
+/// columns that a statement writes.
+pub(crate) fn check_privilege_on_columns(
+    resolver: &Resolver,
+    connection: &Arc<Connection>,
+    namespace: NamespaceRef,
+    name: &str,
+    columns: &[Column],
+    privilege: ast::Privilege,
+    used: &[usize],
 ) -> Result<()> {
     let object = || Object::Table(name.to_string());
-    check_privilege(resolver, connection, namespace, name, privilege, object)?;
-    if reads_columns {
-        check_privilege(
-            resolver,
-            connection,
-            namespace,
-            name,
-            ast::Privilege::Select,
-            object,
-        )?;
+    let Err(denied) = check_privilege(resolver, connection, namespace, name, privilege, object)
+    else {
+        return Ok(());
+    };
+    let allowed =
+        columns_with_privilege(resolver, connection, namespace, name, columns, privilege)?;
+    let has_privilege = if used.is_empty() {
+        !allowed.is_empty()
+    } else {
+        used.iter().all(|column| allowed.get(*column))
+    };
+    if has_privilege {
+        Ok(())
+    } else {
+        Err(denied)
     }
-    Ok(())
+}
+
+/// Checks that the statement may read the values at `read` of table `name`,
+/// as [check_write_privileges] describes. A statement that reads nothing
+/// needs no privilege.
+pub(crate) fn check_column_reads(
+    resolver: &Resolver,
+    connection: &Arc<Connection>,
+    namespace: NamespaceRef,
+    name: &str,
+    columns: &[Column],
+    read: &ColumnsRead,
+) -> Result<()> {
+    if !read.any() {
+        return Ok(());
+    }
+    let select = ast::Privilege::Select;
+    let object = || Object::Table(name.to_string());
+    let Err(denied) = check_privilege(resolver, connection, namespace, name, select, object) else {
+        return Ok(());
+    };
+    if read.whole_table {
+        return Err(denied);
+    }
+    let readable = columns_with_privilege(resolver, connection, namespace, name, columns, select)?;
+    if readable.contains_all_set_bits_of(&read.columns) {
+        Ok(())
+    } else {
+        Err(denied)
+    }
+}
+
+/// The columns of `columns`, which are those of table `name` of `namespace`,
+/// that the role of the statement has `privilege` on from the privileges on
+/// single columns. The privileges on the table as a whole do not count.
+fn columns_with_privilege(
+    resolver: &Resolver,
+    connection: &Arc<Connection>,
+    namespace: NamespaceRef,
+    name: &str,
+    columns: &[Column],
+    privilege: ast::Privilege,
+) -> Result<ColumnUsedMask> {
+    let schema = resolver.schema();
+    let role = table_reader(resolver, connection.current_role());
+    let mut allowed = ColumnUsedMask::default();
+    for (index, column) in columns.iter().enumerate() {
+        let has_privilege = column.name.as_deref().is_some_and(|column| {
+            resolver.catalog.dialect.role_has_column_privilege(
+                schema,
+                namespace.id,
+                name,
+                column,
+                role,
+                privilege,
+            )
+        });
+        if has_privilege {
+            allowed.set(index)?;
+        }
+    }
+    Ok(allowed)
 }
 
 /// Makes the constraint errors of a statement that writes table `name` of
@@ -501,59 +647,101 @@ pub(crate) fn hide_constraint_values_from_role_without_select(
     }
 }
 
-/// Whether any of `exprs` reads a column of table `table`, directly or from
-/// one of the planned `subqueries` that it refers to.
-pub(crate) fn reads_columns_of<'a>(
+/// The values of one table that expressions of a statement read.
+#[derive(Debug, Default)]
+pub(crate) struct ColumnsRead {
+    /// The columns that the expressions name.
+    columns: ColumnUsedMask,
+    /// Whether the expressions read a value that no privilege on a column
+    /// covers: the rowid, or columns that are not known.
+    whole_table: bool,
+}
+
+impl ColumnsRead {
+    /// Whether the expressions read any value of the table.
+    pub(crate) fn any(&self) -> bool {
+        self.whole_table || !self.columns.is_empty()
+    }
+
+    /// Makes these values include the values of `other`.
+    pub(crate) fn add(&mut self, other: &ColumnsRead) -> Result<()> {
+        self.columns.union_with(&other.columns)?;
+        self.whole_table |= other.whole_table;
+        Ok(())
+    }
+}
+
+/// The values of table `table` that `exprs` read, directly or from one of the
+/// planned `subqueries` that they refer to.
+pub(crate) fn columns_read_of<'a>(
     table: ast::TableInternalId,
     exprs: impl IntoIterator<Item = &'a ast::Expr>,
     subqueries: &[NonFromClauseSubquery],
-) -> Result<bool> {
-    let mut reads = false;
+) -> Result<ColumnsRead> {
+    let mut read = ColumnsRead::default();
     for expr in exprs {
         walk_expr(expr, &mut |expr| {
-            reads |= match expr {
-                ast::Expr::Column { table: read, .. } | ast::Expr::RowId { table: read, .. } => {
-                    *read == table
-                }
+            match expr {
+                ast::Expr::Column {
+                    database: _database,
+                    table: read_table,
+                    column,
+                    is_rowid_alias: _is_rowid_alias,
+                } if *read_table == table => read.columns.set(*column)?,
+                ast::Expr::RowId {
+                    database: _database,
+                    table: read_table,
+                } if *read_table == table => read.whole_table = true,
                 ast::Expr::SubqueryResult {
                     subquery_id,
                     lhs: _lhs,
                     not_in: _not_in,
                     query_type: _query_type,
-                } => subquery_reads_columns_of(table, *subquery_id, subqueries)?,
+                } => add_columns_read_by_subquery(&mut read, table, *subquery_id, subqueries)?,
                 ast::Expr::Subquery(_) | ast::Expr::InSelect { .. } | ast::Expr::Exists(_) => {
                     return Err(LimboError::InternalError(
                         "subquery is not planned before its privileges are checked".to_string(),
                     ));
                 }
-                _ => false,
+                _ => {}
             };
             Ok(WalkControl::Continue)
         })?;
     }
-    Ok(reads)
+    Ok(read)
 }
 
-fn subquery_reads_columns_of(
+fn add_columns_read_by_subquery(
+    read: &mut ColumnsRead,
     table: ast::TableInternalId,
     subquery_id: ast::TableInternalId,
     subqueries: &[NonFromClauseSubquery],
-) -> Result<bool> {
+) -> Result<()> {
     let Some(subquery) = subqueries.iter().find(|s| s.internal_id == subquery_id) else {
         return Err(LimboError::InternalError(format!(
             "subquery {subquery_id} not found"
         )));
     };
-    let outer_ref_ids = match &subquery.state {
-        SubqueryState::Unevaluated { plan: Some(plan) } => plan.used_outer_query_ref_ids(),
-        SubqueryState::Evaluated { outer_ref_ids, .. } => outer_ref_ids.clone(),
+    match &subquery.state {
+        SubqueryState::Unevaluated { plan: Some(plan) } => {
+            for outer_ref in plan.used_outer_query_refs() {
+                if outer_ref.internal_id == table {
+                    read.columns.union_with(&outer_ref.col_used_mask)?;
+                    read.whole_table |= outer_ref.rowid_referenced;
+                }
+            }
+        }
+        // The plan that knew the columns is gone.
+        SubqueryState::Evaluated { outer_ref_ids, .. } => {
+            read.whole_table |= outer_ref_ids.contains(&table);
+        }
         SubqueryState::Unevaluated { plan: None } => {
             return Err(LimboError::InternalError(format!(
                 "subquery {subquery_id} has no plan"
             )));
         }
-    };
-    Ok(outer_ref_ids.contains(&table))
+    }
+    Ok(())
 }
 
 /// The role that reads the tables of a statement compiled for `role`. Inside

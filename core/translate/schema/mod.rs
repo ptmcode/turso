@@ -869,8 +869,9 @@ fn check_foreign_key_targets(
 }
 
 /// Fails when the role lacks the REFERENCES privilege on the parent table of
-/// `fk`, as in PostgreSQL: the checks of the foreign key read the parent
-/// table. A parent that the schema does not have yet is the new table itself.
+/// `fk` and on a column that `fk` refers to, as in PostgreSQL: the checks of
+/// the foreign key read these columns of the parent table. A parent that the
+/// schema does not have yet is the new table itself.
 pub(crate) fn check_references_privilege(
     fk: &ForeignKey,
     database_id: usize,
@@ -883,17 +884,41 @@ pub(crate) fn check_references_privilege(
     let Some(parent) = parent else {
         return Ok(());
     };
-    roles::check_privilege(
-        resolver,
-        connection,
-        NamespaceRef {
-            database_id,
-            id: fk.parent_namespace,
-        },
-        parent.name.as_str(),
-        ast::Privilege::References,
-        || Object::Table(parent.name.as_str().to_string()),
-    )
+    let namespace = NamespaceRef {
+        database_id,
+        id: fk.parent_namespace,
+    };
+    let name = parent.name.as_str();
+    let references = ast::Privilege::References;
+    let parent_columns: Vec<&str> = if fk.parent_columns.is_empty() {
+        parent
+            .primary_key_columns
+            .iter()
+            .map(|(column, _)| column.as_str())
+            .collect()
+    } else {
+        fk.parent_columns.iter().map(String::as_str).collect()
+    };
+    let referenced: Option<Vec<usize>> = parent_columns
+        .iter()
+        .map(|column| parent.get_column(column).map(|(index, _)| index))
+        .collect();
+    match referenced {
+        Some(referenced) if !referenced.is_empty() => roles::check_privilege_on_columns(
+            resolver,
+            connection,
+            namespace,
+            name,
+            parent.columns(),
+            references,
+            &referenced,
+        ),
+        // The key names no column that the parent has, which is an error
+        // of its own. Only the privilege on the table lets it get there.
+        _ => roles::check_privilege(resolver, connection, namespace, name, references, || {
+            Object::Table(name.to_string())
+        }),
+    }
 }
 
 /// Fails when `columns`, the child columns of a FOREIGN KEY table

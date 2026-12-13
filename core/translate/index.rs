@@ -543,6 +543,7 @@ pub(crate) fn emit_refill_index(
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         }],
         vec![],
     );

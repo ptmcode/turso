@@ -314,6 +314,7 @@ impl BindScope<'_> {
                 rowid_referenced: false,
                 outer_join_may_null_extend: tables.outer_join_may_null_extend(t.internal_id),
                 scope_depth: 0,
+                readable_columns: t.readable_columns.clone(),
             });
         let queries_named = self.queries_named();
         let outer = tables
@@ -559,6 +560,7 @@ fn bind_self_reference_of(
             indexed: None,
             plan_estimate: None,
             row_filter: None,
+            readable_columns: None,
         }],
         vec![],
     );
@@ -1567,7 +1569,7 @@ fn bind_id(
             *expr = resolved_column.expr;
             // FULL JOIN can make the merged value read several table columns.
             for (table_id, column_index) in resolved_column.source_columns {
-                referenced_tables.mark_column_used(table_id, column_index);
+                referenced_tables.mark_column_used(table_id, column_index)?;
             }
             return Ok(WalkControl::Continue);
         }
@@ -1640,7 +1642,7 @@ fn bind_id(
     {
         *expr = resolved_column.expr;
         for (table_id, column_index) in resolved_column.source_columns {
-            referenced_tables.mark_column_used(table_id, column_index);
+            referenced_tables.mark_column_used(table_id, column_index)?;
         }
         if let Some((alias_scope, depth)) = alias {
             copy_subqueries_of_alias_value(
@@ -1758,7 +1760,7 @@ fn bind_qualified(
                 &field_name,
                 m.type_def,
             )?;
-            referenced_tables.mark_column_used(m.table_id, m.col_idx);
+            referenced_tables.mark_column_used(m.table_id, m.col_idx)?;
             return Ok(WalkControl::Continue);
         }
         if resolver
@@ -1775,7 +1777,7 @@ fn bind_qualified(
             if let Some(kind) = scope.self_reference {
                 kind.refuse_qualified(column, &format!("{tbl}.{id}"))?;
             }
-            bind_qualified_name(expr, referenced_tables, table_id, column)
+            bind_qualified_name(expr, referenced_tables, table_id, column)?
         }
         QualifiedNameMatch::Ambiguous => {
             crate::bail_parse_error!("ambiguous column name: {}.{}", tbl.as_str(), id.as_str())
@@ -1852,7 +1854,7 @@ fn bind_doubly_qualified(
                         &format!("{db_name_str}.{tbl_name_str}.{col_name_str}"),
                     )?;
                 }
-                bind_qualified_name(expr, referenced_tables, table_id, column);
+                bind_qualified_name(expr, referenced_tables, table_id, column)?;
                 return Ok(WalkControl::Continue);
             }
             QualifiedNameMatch::Found(..) | QualifiedNameMatch::NoColumn => {
@@ -1909,7 +1911,7 @@ fn bind_doubly_qualified(
                         column: col_idx,
                         is_rowid_alias,
                     };
-                    referenced_tables.mark_column_used(tbl_id, col_idx);
+                    referenced_tables.mark_column_used(tbl_id, col_idx)?;
                     resolved_as_db_table_col = true;
                 } else {
                     // Table exists in database but not in FROM clause
@@ -1949,7 +1951,7 @@ fn bind_doubly_qualified(
                         &field_name,
                         type_def.unwrap(),
                     )?;
-                    referenced_tables.mark_column_used(tbl_id, col_idx);
+                    referenced_tables.mark_column_used(tbl_id, col_idx)?;
                     return Ok(WalkControl::Continue);
                 } else {
                     // Column exists but is not a struct/union type
@@ -1976,7 +1978,7 @@ fn bind_doubly_qualified(
             excluded,
         )? {
             *expr = nested_expr;
-            referenced_tables.mark_column_used(tbl_id, col_idx);
+            referenced_tables.mark_column_used(tbl_id, col_idx)?;
         } else {
             return Err(LimboError::ParseError(format!(
                 "no such column: {db_name_str}.{tbl_name_str}.{col_name_str}"
@@ -2876,7 +2878,7 @@ fn record_of_named_row(
     };
     let (internal_id, table) = (outer.internal_id, outer.table.clone());
     let missing_row_marker = if outer.outer_join_may_null_extend {
-        tables.mark_rowid_referenced(internal_id);
+        tables.mark_rowid_referenced(internal_id)?;
         Some(missing_row_marker(&table, internal_id)?)
     } else {
         None
@@ -2899,7 +2901,7 @@ fn record_of_named_row(
                 is_rowid_alias: column.is_rowid_alias(),
             }),
         ));
-        tables.mark_column_used(internal_id, index);
+        tables.mark_column_used(internal_id, index)?;
     }
     Ok(Some(record_of_row(fields, missing_row_marker)))
 }
@@ -3206,7 +3208,7 @@ fn outer_result_column_value(
     }
     // An alias of an enclosing query can stand for that query's rowid.
     for table in rowids {
-        table_references.mark_rowid_referenced(table);
+        table_references.mark_rowid_referenced(table)?;
     }
     Ok(ResolvedColumn {
         expr: result_column.expr.clone(),
@@ -3547,7 +3549,7 @@ fn bind_qualified_name(
     table_references: &mut TableReferences,
     table_id: TableInternalId,
     column: QualifiedMatch,
-) {
+) -> Result<()> {
     match column {
         QualifiedMatch::Column {
             col_idx,
@@ -3560,7 +3562,7 @@ fn bind_qualified_name(
                 is_rowid_alias,
             };
             tracing::debug!("rewritten to column");
-            table_references.mark_column_used(table_id, col_idx);
+            table_references.mark_column_used(table_id, col_idx)?;
         }
         QualifiedMatch::RowId => {
             *expr = Expr::RowId {
@@ -3568,9 +3570,10 @@ fn bind_qualified_name(
                 table: table_id,
             };
             tracing::debug!("rewritten to rowid");
-            table_references.mark_rowid_referenced(table_id);
+            table_references.mark_rowid_referenced(table_id)?;
         }
     }
+    Ok(())
 }
 
 /// Extract a string literal value from an expression that has already been

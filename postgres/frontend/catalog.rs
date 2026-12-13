@@ -708,6 +708,19 @@ impl Dialect for PostgresDialect {
         crate::classes::role_has_privilege(schema, namespace, name, role, privilege)
     }
 
+    fn role_has_column_privilege(
+        &self,
+        _schema: &Schema,
+        _namespace: NamespaceId,
+        _name: &str,
+        _column: &str,
+        _role: RoleId,
+        _privilege: ast::Privilege,
+    ) -> bool {
+        // GRANT does not store privileges on single columns yet.
+        false
+    }
+
     fn role_has_namespace_privilege(
         &self,
         schema: &Schema,
