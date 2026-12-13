@@ -350,6 +350,35 @@ fn regressions() {
 }
 
 #[test]
+fn xml_requires_feature_support() {
+    let ordinary = parse("SELECT '<x/>'::text AS xml").unwrap();
+    PostgreSQLTranslator::new().translate(&ordinary).unwrap();
+    PostgreSQLTranslator::new()
+        .translate_for_analysis(&ordinary)
+        .unwrap();
+    for sql in include_str!("xml_refusals.cases").lines() {
+        let raw = parse(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+        for result in [
+            PostgreSQLTranslator::new().translate(&raw).map(|_| ()),
+            PostgreSQLTranslator::new()
+                .translate_for_analysis(&raw)
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(turso_pg_parser::ParseError::Sqlstate {
+                        sqlstate: "0A000",
+                        ..
+                    })
+                ),
+                "{sql}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
