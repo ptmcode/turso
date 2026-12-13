@@ -8,6 +8,8 @@ use super::{
 };
 use pg_query::protobuf::{self as pg, node::Node};
 
+pub use pg::SqlValueFunctionOp;
+
 #[derive(Debug)]
 pub struct ParsedStatement {
     pub stmt: ast::Stmt,
@@ -29,6 +31,7 @@ pub enum Syntax {
     Literal(i32),
     ScalarArray(Vec<String>),
     BooleanTest(pg::BoolTestType),
+    SqlValue(pg::SqlValueFunctionOp, i32),
     NamedArgument(String),
 }
 
@@ -103,6 +106,9 @@ impl PostgreSQLTranslator {
                 Syntax::BooleanTest(b.booltesttype()),
                 vec![operand(&b.arg)?],
             ),
+            Node::SqlvalueFunction(v) => {
+                self.syntax_expr(Syntax::SqlValue(v.op(), v.typmod), vec![])
+            }
             Node::AExpr(a) => match a.kind() {
                 AexprOp | AexprOpAny | AexprOpAll | AexprLike | AexprIlike | AexprSimilar => {
                     let name = extract_key_columns(&a.name)?;
