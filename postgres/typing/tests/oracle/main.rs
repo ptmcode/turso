@@ -418,6 +418,14 @@ fn analysis_only() {
             assert_eq!(tree.query.targets[0].children, keys[..1]);
         },
     );
+    check(
+        "SELECT JSON_OBJECT('x' VALUE $1, 'j' VALUE j) FROM ty",
+        |tree| {
+            let json = &tree.query.targets[0];
+            assert_eq!(json.argument_types, [705, 25, 705, 3802]);
+            assert_eq!(json.ty.id.0, 3802);
+        },
+    );
 }
 
 #[test]
