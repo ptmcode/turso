@@ -36,6 +36,29 @@ impl TypedExpr {
 }
 
 impl Typer<'_> {
+    fn bind_from(&mut self, from: &ast::FromClause, clauses: &mut Vec<TypedExpr>) -> Result<()> {
+        if !from.joins.is_empty() {
+            return Err(Unsupported::Node("join").into());
+        }
+        self.table(&from.select, clauses)?;
+        Ok(())
+    }
+
+    fn table(&mut self, table: &ast::SelectTable, _clauses: &mut Vec<TypedExpr>) -> Result<()> {
+        let rel = match table {
+            ast::SelectTable::Table(n, alias, _) => {
+                let mut r = self.relation(n)?;
+                if let Some(a) = alias {
+                    r.name = a.name().as_str().into();
+                    r.namespace = 0
+                }
+                r
+            }
+            _ => return Err(Unsupported::Node("FROM source").into()),
+        };
+        self.bind(rel)
+    }
+
     pub(super) fn bind(&mut self, rel: Relation) -> Result<()> {
         let scope = self.scopes.last().unwrap();
         let relation = scope.tables.len();
@@ -55,6 +78,38 @@ impl Typer<'_> {
         scope.columns.extend(columns);
         scope.tables.push(rel);
         Ok(())
+    }
+
+    fn relation(&self, n: &ast::QualifiedName) -> Result<Relation> {
+        // Relation lookup uses the missing-relation error even if the
+        // qualifier does not identify a schema (parserOpenTable).
+        let missing = || {
+            let prefix = n
+                .namespace
+                .as_ref()
+                .map(|ns| format!("{}.", ns.as_str()))
+                .unwrap_or_default();
+            reject(
+                "42P01",
+                format!("no such table: {prefix}{}", n.name.as_str()),
+            )
+        };
+        let ns = n
+            .namespace
+            .as_ref()
+            .map(|n| self.catalog.namespace(n.as_str()).ok_or_else(missing))
+            .transpose()?;
+        let mut r = self
+            .relations
+            .iter()
+            .find(|r| r.name == n.name.as_str() && ns.is_none_or(|ns| ns == r.namespace))
+            .cloned()
+            .ok_or_else(missing)?;
+        if let Some(a) = &n.alias {
+            r.name = a.as_str().into();
+            r.namespace = 0
+        }
+        Ok(r)
     }
 
     pub(super) fn column(
