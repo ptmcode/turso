@@ -7596,6 +7596,7 @@ dependencies = [
  "turso_ast",
  "turso_macros",
  "turso_pg_catalog",
+ "turso_pg_parser",
 ]
 
 [[package]]
