@@ -329,6 +329,8 @@ impl Typer<'_> {
             }
             Some(Syntax::ScalarArray(name)) => self.operator(name, self.list(args)?, true),
             Some(Syntax::Row) => self.node(Kind::Row, RECORDOID, self.expression_list(args)?),
+            Some(Syntax::Json(j)) => self.json(j, self.list(args)?),
+            Some(Syntax::JsonValue(format)) => self.json_value(*format, self.typed(&args[0])?),
             Some(Syntax::ExpandRow) => Err(reject("0A000", "star in scalar expression")),
             Some(Syntax::Field(name)) => {
                 let row = self.typed(&args[0])?;
