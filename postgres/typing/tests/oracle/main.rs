@@ -633,6 +633,26 @@ fn definition_expressions() {
 
 #[test]
 #[ignore = "requires PG_DSN"]
+fn session_types() {
+    let ddl = "CREATE TEMP TABLE ty(i int);
+               CREATE DOMAIN pg_temp.posint AS int;
+               CREATE TYPE pg_temp.mood AS ENUM ('happy');
+               CREATE TEMP TABLE local_types(x pg_temp.posint, y pg_temp.mood, z pg_temp.mood[])";
+    let sql = [
+        "SELECT x, y, z, x + 1 FROM local_types",
+        "SELECT pg_typeof(x), pg_typeof(y), pg_typeof(z) FROM local_types",
+        "SELECT NULL::pg_temp.posint, NULL::pg_temp.mood",
+        "SELECT ARRAY[y], z[1], coalesce(y, y) FROM local_types",
+        "SELECT y = 'nope' FROM local_types",
+        "SELECT '{happy,nope}'::pg_temp.mood[]",
+        "SELECT 'happy'::pg_temp.mood, '{happy}'::pg_temp.mood[]",
+        "SELECT ARRAY[1,2]::pg_temp.mood",
+    ];
+    assert_eq!(run("session types", ddl, sql.into_iter()), 0);
+}
+
+#[test]
+#[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
     let ddl = lines.next().unwrap();
