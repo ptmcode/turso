@@ -179,6 +179,9 @@ impl Typer<'_> {
             }
             Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
             Expr::Array { elements } => self.array(elements, None),
+            Expr::Subscript { base, index } => {
+                self.subscript(self.typed(base)?, std::slice::from_ref(index), false, 1)
+            }
             Expr::Between {
                 lhs,
                 not,
@@ -239,6 +242,9 @@ impl Typer<'_> {
                 Ok(self.record(*location, op))
             }
             Some(Syntax::ScalarArray(name)) => self.operator(name, self.list(args)?, true),
+            Some(Syntax::Subscripts { slice, dimensions }) => {
+                self.subscript(self.typed(&args[0])?, &args[1..], *slice, *dimensions)
+            }
             Some(Syntax::BooleanTest(_)) => self.construct(
                 "boolean test",
                 16,
@@ -331,6 +337,76 @@ impl Typer<'_> {
             .with_modifier(modifier.0))
     }
 
+    fn subscript(
+        &self,
+        base: TypedExpr,
+        indices: &[Box<Expr>],
+        slice: bool,
+        dimensions: usize,
+    ) -> Result<TypedExpr> {
+        let oid = self.base(base.oid())?;
+        let row = self.type_row(oid)?;
+        let result = match row.subscript {
+            Subscript::None => return Err(reject("42804", "subscript handler")),
+            Subscript::Jsonb if slice => return Err(reject("42804", "jsonb slice")),
+            Subscript::Jsonb => oid,
+            Subscript::Raw(elem) => {
+                if slice {
+                    oid
+                } else {
+                    elem
+                }
+            }
+            Subscript::Array if slice => {
+                if matches!(oid, INT2VECTOROID | OIDVECTOROID) {
+                    self.array_type(row.array_element)?
+                } else {
+                    oid
+                }
+            }
+            Subscript::Array => row.array_element,
+        };
+        let modifier = base.ty.modifier;
+        let mut children = vec![base];
+        for idx in indices {
+            let e = self.typed(idx)?;
+            let target = if row.subscript == Subscript::Jsonb {
+                if e.oid() == UNKNOWNOID {
+                    25
+                } else {
+                    let int = resolve::can_coerce_type(
+                        self.catalog,
+                        &[e.oid()],
+                        &[23],
+                        Coercion::Implicit,
+                    )?;
+                    let text = resolve::can_coerce_type(
+                        self.catalog,
+                        &[e.oid()],
+                        &[25],
+                        Coercion::Implicit,
+                    )?;
+                    if int == text {
+                        return Err(reject("42804", "jsonb subscript"));
+                    }
+                    if int {
+                        23
+                    } else {
+                        25
+                    }
+                }
+            } else {
+                23
+            };
+            children.push(self.convert(e, ty(target), Coercion::Assignment)?);
+        }
+        if dimensions > 6 && row.subscript != Subscript::Jsonb {
+            return Err(reject("54000", "array dimensions"));
+        }
+        Ok(self
+            .node(Kind::Subscript, result, children)?
+            .with_modifier(modifier.0))
+    }
     fn in_list(&self, left: TypedExpr, right: Vec<TypedExpr>, not: bool) -> Result<TypedExpr> {
         let op = if not { "<>" } else { "=" };
         let (mut vars, mut others): (Vec<_>, Vec<_>) = right
