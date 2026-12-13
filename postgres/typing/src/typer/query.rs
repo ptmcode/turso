@@ -55,9 +55,38 @@ impl Typer<'_> {
             &select.body.select,
             output && select.body.compounds.is_empty(),
         )?;
-        q.clauses.extend(clauses);
         if !select.body.compounds.is_empty() {
-            return Err(Unsupported::Node("set operation").into());
+            level.finish_select(&select.body.select, &mut q)?;
+        }
+        q.clauses.extend(clauses);
+        for branch in &select.body.compounds {
+            *level.scopes.last_mut().unwrap() = Scope::default();
+            let mut right = level.one_select(&branch.select, false)?;
+            level.finish_select(&branch.select, &mut right)?;
+            if q.targets.len() != right.targets.len() {
+                return Err(reject("42601", "set operation width"));
+            }
+            q.clauses.extend(right.clauses);
+            q.clauses.extend(right.group_keys);
+            let mut targets = vec![];
+            for (l, r) in q.targets.into_iter().zip(right.targets) {
+                let merged = self.merge(
+                    vec![l, r],
+                    match branch.operator {
+                        ast::CompoundOperator::Union | ast::CompoundOperator::UnionAll => "UNION",
+                        ast::CompoundOperator::Intersect => "INTERSECT",
+                        ast::CompoundOperator::Except => "EXCEPT",
+                    },
+                )?;
+                if branch.operator != ast::CompoundOperator::UnionAll {
+                    if merged.collation_conflict {
+                        return Err(reject("42P21", "set operation collation"));
+                    }
+                    level.comparison_type(merged.oid(), false)?;
+                }
+                targets.push(merged);
+            }
+            q.targets = targets;
         }
         for key in &select.order_by {
             let value = level.sort_target(level.sort_operand(&key.expr), &q)?;
@@ -89,7 +118,11 @@ impl Typer<'_> {
                 q.clauses.push(e);
             }
         }
-        level.finish_select(&select.body.select, &mut q)?;
+        if select.body.compounds.is_empty() {
+            level.finish_select(&select.body.select, &mut q)?;
+        } else {
+            level.check_sort_collations()?;
+        }
         if output {
             q.targets = q
                 .targets
