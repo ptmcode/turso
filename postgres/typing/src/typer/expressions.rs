@@ -2,6 +2,27 @@
 use super::*;
 
 impl Typer<'_> {
+    // Only source expressions have a position. Generated nodes have no
+    // counterpart in the execution translation.
+    pub(super) fn record(&self, location: i32, node: TypedExpr) -> TypedExpr {
+        if location >= 0 {
+            self.bindings.borrow_mut().insert(
+                location,
+                Binding {
+                    result: node.ty,
+                    kind: node.kind.clone(),
+                    inputs: node.children.iter().map(|c| c.ty).collect(),
+                    casts: node
+                        .children
+                        .iter()
+                        .map(|c| matches!(c.kind, Kind::Coerce(_)))
+                        .collect(),
+                },
+            );
+        }
+        node
+    }
+
     pub(super) fn typed(&self, expr: &Expr) -> Result<TypedExpr> {
         match expr {
             Expr::Literal(value) => self.constant(value),
@@ -88,6 +109,7 @@ impl Typer<'_> {
                 result.collation = coll;
                 Ok(result)
             }
+            Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }
@@ -117,5 +139,16 @@ impl Typer<'_> {
     }
     fn list(&self, items: &[Box<Expr>]) -> Result<Vec<TypedExpr>> {
         items.iter().map(|e| self.typed(e)).collect()
+    }
+
+    fn call(&self, name: &str, args: &[Box<Expr>]) -> Result<TypedExpr> {
+        match Syntax::lookup(self.syntax, name) {
+            Some(Syntax::Literal(location)) => Ok(self.record(*location, self.typed(&args[0])?)),
+            Some(Syntax::Cast(location, name)) => {
+                let value = self.cast(&args[0], name)?;
+                Ok(self.record(*location, value))
+            }
+            _ => Err(Unsupported::Call.into()),
+        }
     }
 }

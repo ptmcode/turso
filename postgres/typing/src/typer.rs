@@ -8,6 +8,7 @@ use crate::{
 };
 use std::{cell::RefCell, collections::BTreeMap};
 use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, TypingContext};
+use turso_pg_parser::translator::analysis::Syntax;
 
 mod calls;
 mod convert;
@@ -197,7 +198,8 @@ impl TypedExpr {
 /// A bound expression before target-list conversion of unknown literals.
 pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> Result<TypedExpr> {
     let params = RefCell::default();
-    let mut level = Typer::new(catalog, inputs, &params);
+    let bindings = RefCell::default();
+    let mut level = Typer::new(catalog, inputs, &[], &params, &bindings);
     level.scopes.push(query::Scope::default());
     for table in level.relations {
         level.bind(table.clone())?;
@@ -211,14 +213,18 @@ struct Typer<'a> {
     read_literal: Option<ReadLiteral<'a>>,
     context: Option<&'a dyn TypingContext>,
     relations: &'a [Relation],
+    syntax: &'a [Syntax],
     params: &'a RefCell<BTreeMap<u32, u32>>,
+    bindings: &'a RefCell<BTreeMap<i32, Binding>>,
     scopes: Vec<query::Scope>,
 }
 impl<'a> Typer<'a> {
     fn new(
         catalog: &'a dyn Catalog,
         inputs: Inputs<'a>,
+        syntax: &'a [Syntax],
         params: &'a RefCell<BTreeMap<u32, u32>>,
+        bindings: &'a RefCell<BTreeMap<i32, Binding>>,
     ) -> Self {
         params.borrow_mut().extend(
             inputs
@@ -232,7 +238,9 @@ impl<'a> Typer<'a> {
             read_literal: inputs.read_literal,
             context: inputs.bound,
             relations: inputs.relations,
+            syntax,
             params,
+            bindings,
             scopes: vec![],
         }
     }
