@@ -582,6 +582,55 @@ fn typed_children_without_execution() {
     );
 }
 
+// PREPARE does not accept utility statements. Inspect the expressions of
+// translated utility statements without creating the objects in Turso.
+#[test]
+#[ignore = "requires PG_DSN"]
+fn definition_expressions() {
+    let pg = connection(LivePg::connect_from_env());
+    pg.query("CREATE TEMP TABLE ty(i int, t text)").unwrap();
+    let s = Snapshot::read(&pg);
+    for (sql, expected) in [
+        (
+            "CREATE TABLE t (i integer DEFAULT '1', t text CHECK(length(t)>0), CHECK(i>0))",
+            vec![23, 16, 16],
+        ),
+        (
+            "ALTER TABLE ty ADD COLUMN v varchar(12) DEFAULT 'v'",
+            vec![1043],
+        ),
+        ("ALTER TABLE ty ADD CHECK (i>0)", vec![16]),
+        (
+            "CREATE TABLE t (i integer, g bigint GENERATED ALWAYS AS (i+1) STORED)",
+            vec![20],
+        ),
+        (
+            "CREATE DOMAIN id AS int DEFAULT '3' CHECK (VALUE>0)",
+            vec![23, 16],
+        ),
+        ("CREATE INDEX idx ON ty ((i+1)) WHERE i>0", vec![16, 23]),
+        (
+            "CREATE POLICY pol ON ty USING (i>0) WITH CHECK (t IS NOT NULL)",
+            vec![16, 16],
+        ),
+    ] {
+        let parsed = PostgreSQLTranslator::new()
+            .translate_for_analysis(&parse(sql).unwrap())
+            .unwrap_or_else(|e| panic!("{sql} {e:?}"));
+        let result = analyze(&pg, &s, &parsed).unwrap_or_else(|e| panic!("{sql} {e:?}"));
+        assert_eq!(
+            result
+                .query
+                .clauses
+                .iter()
+                .map(|v| v.ty.id.0)
+                .collect::<Vec<_>>(),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires PG_DSN"]
 fn literal_inputs() {
