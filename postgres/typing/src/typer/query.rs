@@ -21,6 +21,19 @@ impl Scope {
 }
 
 impl TypedExpr {
+    fn check_scalar(&self, context: &'static str) -> Result<()> {
+        if self.has_aggregate() {
+            return Err(reject("42803", context));
+        }
+        if self.has_window() {
+            return Err(reject("42P20", context));
+        }
+        if self.has_set() {
+            return Err(reject("0A000", context));
+        }
+        Ok(())
+    }
+
     fn at_depth(&self, depth: usize) -> Self {
         let mut result = self.clone();
         if let Kind::Column { depth: d, .. } = &mut result.kind {
@@ -36,6 +49,14 @@ impl TypedExpr {
 }
 
 impl Typer<'_> {
+    fn predicate(&self, e: &Expr) -> Result<TypedExpr> {
+        let mut level = self.clone();
+        level.expr_context = ExprContext::Predicate;
+        let e = level.typed(e)?;
+        e.check_scalar("predicate")?;
+        self.boolean(e)
+    }
+
     fn bind_from(&mut self, from: &ast::FromClause, clauses: &mut Vec<TypedExpr>) -> Result<()> {
         if !from.joins.is_empty() {
             return Err(Unsupported::Node("join").into());
@@ -423,6 +444,14 @@ impl Typer<'_> {
             })
     }}
 
+pub(super) fn aggregate_at(e: &TypedExpr, level: usize) -> bool {
+    if matches!(e.kind, Kind::Function { aggregate: true, window: false, aggregate_level, .. } | Kind::Grouping { aggregate_level } if aggregate_level == level)
+    {
+        return true;
+    }
+    let inner = level + usize::from(matches!(e.kind, Kind::Subquery { .. }));
+    e.children.iter().any(|c| aggregate_at(c, inner))
+}
 impl Typer<'_> {
     pub(super) fn expression_list(&self, items: &[Box<Expr>]) -> Result<Vec<TypedExpr>> {
         let mut result = vec![];

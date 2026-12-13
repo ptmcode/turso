@@ -210,6 +210,16 @@ impl Typer<'_> {
         } else {
             0
         };
+        if self.expr_context == ExprContext::Predicate
+            && aggregate
+            && !window
+            && aggregate_level == 0
+        {
+            return Err(reject(
+                "42803",
+                format!("misuse of aggregate function {name}()"),
+            ));
+        }
         // transformWindowDefinitions runs after the target list and LIMIT.
         if let Some(spec) = over {
             if self.expr_context == ExprContext::WindowDefinition {

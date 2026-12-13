@@ -202,6 +202,9 @@ impl TypedExpr {
     fn has_set(&self) -> bool {
         self.contains(|k| matches!(k, Kind::Function { set: true, .. }))
     }
+    fn has_aggregate(&self) -> bool {
+        query::aggregate_at(self, 0)
+    }
     fn has_window(&self) -> bool {
         self.contains(|k| matches!(k, Kind::Function { window: true, .. }))
     }
@@ -236,6 +239,7 @@ pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> R
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExprContext {
     Ordinary,
+    Predicate,
     WindowDefinition,
 }
 
