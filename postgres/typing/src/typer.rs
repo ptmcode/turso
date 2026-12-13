@@ -286,6 +286,7 @@ enum ExprContext {
     Predicate,
     WindowDefinition,
     Values,
+    SingleRowInsert,
 }
 
 #[derive(Clone)]

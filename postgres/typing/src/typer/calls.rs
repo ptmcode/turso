@@ -245,7 +245,10 @@ impl Typer<'_> {
         )?;
         // Check placement at the call. An error in the enclosing operator
         // must not hide a forbidden call in a VALUES row.
-        if matches!(self.expr_context, ExprContext::Values) {
+        if matches!(
+            self.expr_context,
+            ExprContext::Values | ExprContext::SingleRowInsert
+        ) {
             if window {
                 return Err(reject("42P20", "window in VALUES"));
             }

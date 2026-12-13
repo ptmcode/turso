@@ -2501,11 +2501,13 @@ impl PostgreSQLTranslator {
                 )),
             })
             .collect::<Result<_, _>>()?;
-        reject_duplicate_columns(
-            columns.iter().map(|c| c.as_str()),
-            "INSERT",
-            SQLSTATE_DUPLICATE_COLUMN,
-        )?;
+        if self.analysis.is_none() {
+            reject_duplicate_columns(
+                columns.iter().map(|c| c.as_str()),
+                "INSERT",
+                SQLSTATE_DUPLICATE_COLUMN,
+            )?;
+        }
         let overriding_system_value = match pg_query::protobuf::OverridingKind::try_from(
             insert.r#override,
         ) {
@@ -2566,8 +2568,10 @@ impl PostgreSQLTranslator {
                 ));
             }
             // VALUES clause — compute which columns are DEFAULT in ALL rows.
-            let (rows, default_mask) =
-                self.translate_values(&select_stmt.values_lists, has_explicit_columns)?;
+            let (rows, default_mask) = self.translate_values(
+                &select_stmt.values_lists,
+                self.analysis.is_none() && has_explicit_columns,
+            )?;
             // Strip columns that use DEFAULT in every row
             let filtered_columns: Vec<ast::Name> = columns
                 .into_iter()

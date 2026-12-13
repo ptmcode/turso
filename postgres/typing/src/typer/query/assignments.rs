@@ -12,7 +12,13 @@ impl Typer<'_> {
                 body: ast::CreateTableBody::AsSelect { select, .. },
                 ..
             } => return self.query(select, true),
-            Stmt::Delete {
+            Stmt::Insert {
+                with,
+                tbl_name,
+                returning,
+                ..
+            }
+            | Stmt::Delete {
                 with,
                 tbl_name,
                 returning,
@@ -27,6 +33,9 @@ impl Typer<'_> {
             ..Default::default()
         };
         let target = level.relation(table)?;
+        if let Stmt::Insert { columns, body, .. } = stmt {
+            level.insert(&target, columns, body, &mut q.clauses)?;
+        }
         level.bind(target.clone())?;
         let predicate = match stmt {
             Stmt::Update(u) => {
@@ -55,6 +64,87 @@ impl Typer<'_> {
             level.assign(&target, &u.sets, &mut q.clauses)?
         }
         Ok(q)
+    }
+    fn insert(
+        &self,
+        target: &Relation,
+        columns: &[ast::Name],
+        body: &ast::InsertBody,
+        clauses: &mut Vec<TypedExpr>,
+    ) -> Result<()> {
+        let ast::InsertBody::Select(select, conflict) = body else {
+            return Ok(());
+        };
+        let targets = if columns.is_empty() {
+            target.columns.iter().collect()
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            columns
+                .iter()
+                .map(|n| {
+                    let col = column(target, n)?;
+                    if !seen.insert(n.as_str()) {
+                        return Err(reject("42701", "duplicate INSERT column"));
+                    }
+                    Ok(col)
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        let check_width = |width| {
+            if width > targets.len() || !columns.is_empty() && width < targets.len() {
+                Err(reject("42601", "INSERT column count"))
+            } else {
+                Ok(())
+            }
+        };
+        if let ast::OneSelect::Values(rows) = &select.body.select {
+            let (mut level, with) = self.enter(&select.with)?;
+            clauses.extend(with);
+            // transformInsertStmt treats one row as a SELECT target list
+            // for set-returning functions.
+            level.expr_context = if rows.len() == 1 {
+                ExprContext::SingleRowInsert
+            } else {
+                ExprContext::Values
+            };
+            let mut width = None;
+            for row in rows {
+                let mut items = vec![];
+                for expr in row {
+                    if let Some(fields) = level.expand_row(expr)? {
+                        items.extend(fields.into_iter().map(|(_, field)| Some(field)));
+                    } else if matches!(**expr, Expr::Default) {
+                        items.push(None);
+                    } else {
+                        items.push(Some(level.typed(expr)?));
+                    }
+                }
+                if width.replace(items.len()).is_some_and(|n| n != items.len()) {
+                    return Err(reject("42601", "VALUES width"));
+                }
+                check_width(items.len())?;
+                for (item, col) in items.into_iter().zip(&targets) {
+                    clauses.push(match item {
+                        Some(input) => self.assign_value(input, col)?,
+                        None => self.assigned(&Expr::Default, col)?,
+                    });
+                }
+            }
+        } else {
+            let mut sub = self.query(select, false)?;
+            check_width(sub.targets.len())?;
+            sub.targets = sub
+                .targets
+                .into_iter()
+                .zip(targets)
+                .map(|(e, c)| self.assign_value(e, c))
+                .collect::<Result<_>>()?;
+            clauses.push(sub.into_node(self, RECORDOID)?);
+        }
+        if conflict.is_some() {
+            return Err(Unsupported::Node("ON CONFLICT").into());
+        }
+        Ok(())
     }
     fn assign(
         &self,
