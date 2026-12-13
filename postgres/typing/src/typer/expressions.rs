@@ -1,5 +1,6 @@
 // PostgreSQL 18.6 parse_expr.c and parse_node.c. See licenses/postgres-license.md.
 use super::*;
+use ast::Operator as Op;
 
 impl Typer<'_> {
     // Only source expressions have a position. Generated nodes have no
@@ -109,6 +110,26 @@ impl Typer<'_> {
                 result.collation = coll;
                 Ok(result)
             }
+            Expr::Unary(op, e) => self.operator(
+                &[crate::execution::prefix_operator_name(op).unwrap().into()],
+                vec![self.typed(e)?],
+                false,
+            ),
+            Expr::Binary(l, op, r) => {
+                let symbol = match op {
+                    Op::Concat => "||",
+                    Op::ArrowRight => "->",
+                    Op::ArrowRightShift => "->>",
+                    Op::ArrayContains => "@>",
+                    Op::ArrayOverlap => "&&",
+                    _ => crate::execution::binary_operator_name(op)
+                        .ok_or_else(|| Unsupported::Node(op.into()))?,
+                };
+                self.op(symbol, self.typed(l)?, self.typed(r)?)
+            }
+            Expr::IsNull(e) | Expr::NotNull(e) => {
+                self.construct("null test", 16, vec![self.typed(e)?])
+            }
             Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
             Expr::Array { elements } => self.array(elements, None),
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
@@ -153,6 +174,11 @@ impl Typer<'_> {
                 let array = self.array(args, None)?;
                 Ok(self.record(*location, array))
             }
+            Some(Syntax::Operator(location, names)) => {
+                let op = self.operator(names, self.list(args)?, false)?;
+                Ok(self.record(*location, op))
+            }
+            Some(Syntax::ScalarArray(name)) => self.operator(name, self.list(args)?, true),
             _ => Err(Unsupported::Call.into()),
         }
     }

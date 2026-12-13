@@ -189,6 +189,14 @@ impl TypedExpr {
     fn oid(&self) -> i64 {
         i64::from(self.ty.id.0)
     }
+    fn contains(&self, p: fn(&Kind) -> bool) -> bool {
+        p(&self.kind)
+            || (!matches!(self.kind, Kind::Subquery { .. })
+                && self.children.iter().any(|child| child.contains(p)))
+    }
+    fn has_set(&self) -> bool {
+        self.contains(|k| matches!(k, Kind::Function { set: true, .. }))
+    }
     // nodeFuncs.c exprTypmod. A common modifier survives only when all
     // converted alternatives have the same type and modifier.
     fn common_modifier(values: &[Self]) -> TypeMod {
@@ -321,6 +329,17 @@ impl<'a> Typer<'a> {
             argument_types,
             children,
         })
+    }
+    fn construct(&self, name: &'static str, oid: i64, args: Vec<TypedExpr>) -> Result<TypedExpr> {
+        let modifier = match name {
+            "case" | "coalesce" | "minmax" | "values" | "set operation" | "join" => {
+                TypedExpr::common_modifier(&args)
+            }
+            _ => TypeMod::NONE,
+        };
+        Ok(self
+            .node(Kind::Construct(name), oid, args)?
+            .with_modifier(modifier.0))
     }
     fn type_row(&self, id: i64) -> Result<TypeRow> {
         self.catalog
