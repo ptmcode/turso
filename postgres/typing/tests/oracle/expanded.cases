@@ -6,7 +6,13 @@ SELECT min() WITHIN GROUP (ORDER BY d USING ~<~) FROM ty
 SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x USING ~<~) OVER () FROM ty
 SELECT min(i ORDER BY i USING ~<~) FROM ty
 SELECT sum(i ORDER BY i USING =) FROM ty
+SELECT sum(i), (SELECT i) FROM ty
+SELECT i, (SELECT max(i)) FROM ty
+SELECT (SELECT CASE WHEN true THEN i ELSE sum(1) END) FROM ty
+SELECT (SELECT sum(i)) FROM ty
 SELECT first_value(i) OVER (GROUPS '1 day' PRECEDING) FROM ty
+SELECT jsonb_object_keys(j) IN (SELECT 'a') FROM ty
+SELECT ('a','b') ~~ (SELECT 'a','b')
 SELECT (('a')::text, ('b')::text) ~~ (('a')::text, ('b')::text)
 SELECT int4($1)
 SELECT ($1).int4
@@ -35,6 +41,9 @@ SELECT jsonb_build_object(VARIADIC 1)
 SELECT 1 GROUP BY 1
 SELECT i, count(*) FROM ty GROUP BY i
 SELECT x, count(*) FROM ty GROUP BY i
+SELECT i FROM ty WHERE sum(i) IS NULL
+SELECT 1::missingtype + missing FROM ty
+SELECT i + $1 FROM ty LIMIT $2
 SELECT (generate_series(1,2), 1) IS DISTINCT FROM (1, 1)
 SELECT min(i ORDER BY 'a'::"char" USING ~<~) FROM ty
 SELECT min(DISTINCT i ORDER BY j::json) FROM ty
@@ -70,6 +79,16 @@ SELECT sum(i) OVER w FROM ty WINDOW w AS (ORDER BY i)
 SELECT row_number() OVER (ORDER BY i ROWS i PRECEDING) FROM ty
 SELECT i::int FROM ty GROUP BY 1
 SELECT 1 AS x UNION SELECT 2 ORDER BY x
+SELECT t.i FROM ty, LATERAL (SELECT ty.i) t
+SELECT t.i FROM ty, (SELECT ty.i) t
+SELECT generate_series FROM generate_series(1,4)
+SELECT * FROM generate_series(1,2) g
+SELECT * FROM unnest(ARRAY[1,2]) AS x
+SELECT i(ty), (ty).i FROM ty
+SELECT t.abs FROM (SELECT abs(-1)) AS t
+SELECT t.coalesce FROM (SELECT coalesce(NULL,1)) t
+WITH RECURSIVE t(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM t WHERE n<3) SELECT n FROM t
+WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1::bigint FROM t) SELECT * FROM t
 SELECT 'hi' COLLATE pg_catalog."C"
 SELECT ($1 + 1)::int, $1
 SELECT '12_345.6'::numeric
@@ -88,16 +107,22 @@ SELECT row(1,2)::ty
 SELECT 1 FROM ty ORDER BY 1::jsonb
 SELECT 'x'::text COLLATE "C" || 'y'::text COLLATE "POSIX"
 SELECT 'a' COLLATE "C" = 'x' COLLATE "POSIX"
+SELECT 1 UNION SELECT 2,3
 SELECT 1/(1-1)
+SELECT (SELECT 1 FROM ty WHERE false), EXISTS(SELECT 1 FROM ty WHERE true)
 SELECT (CASE WHEN 1 THEN 2 END)
 SELECT (ARRAY['1','2']::int[])[2:3]
 SELECT 1 + ANY(array[1,2])
+SELECT a, d FROM ty NATURAL JOIN ty AS y
 SELECT CASE WHEN false THEN row_number() OVER () ELSE 0 END
+SELECT pg_temp.ty.i FROM pg_temp.ty
 SELECT i FROM ty WHERE row_number() OVER ()=1
 SELECT i FROM ty GROUP BY sum(i)
+SELECT 1 FROM ty LIMIT sum(i)
 SELECT row_number() OVER() FROM ty GROUP BY row_number() OVER()
 SELECT i FROM ty HAVING row_number() OVER ()=1
 SELECT sum(i) FILTER (WHERE sum(i)>1) FROM ty
+SELECT generate_series(1,2) FROM ty WHERE generate_series(1,2)=1
 SELECT 1 AS a,2 AS a ORDER BY a
 SELECT DISTINCT i FROM ty ORDER BY a
 SELECT i FROM ty ORDER BY (SELECT x)
@@ -118,8 +143,12 @@ SELECT 1::int4 = ANY(NULL)
 SELECT NULL = ANY(NULL)
 SELECT (NULL::integer) IS DISTINCT FROM 'nan'
 SELECT (NULL::int) IS NOT DISTINCT FROM 'x'
+SELECT (SELECT 'x') = 1
+SELECT (SELECT 'x') || 'y'
 SELECT '20'::int[][]
 SELECT COUNT(*) FILTER (WHERE true) FROM ty
+SELECT ARRAY(SELECT x FROM ty) || array[1::int]
+SELECT lower(a) = ALL(SELECT 'x') FROM ty
 SELECT rank() OVER (PARTITION BY rank() OVER () ROWS 'bad' PRECEDING)
 SELECT rank() OVER (ORDER BY max(rank() OVER ()))
 SELECT rank() OVER (ORDER BY (SELECT rank() OVER ()))
@@ -130,6 +159,8 @@ SELECT generate_series(1,2) BETWEEN 1 AND false
 SELECT (row(1,'')).f2
 SELECT (row(1,'')).f2::text
 SELECT array[(row(1,'')).f2]::text[]
+SELECT ARRAY(SELECT ARRAY[1])
+SELECT ARRAY(SELECT NULL::int2vector)
 SELECT NULL::json AS j ORDER BY j
 SELECT NULL::json ORDER BY 1
 SELECT DISTINCT NULL::json
@@ -137,16 +168,31 @@ SELECT DISTINCT NULL::xid
 SELECT NULL::xid AS x ORDER BY x
 SELECT NULL::xid AS x GROUP BY x
 SELECT row_number() OVER (PARTITION BY NULL::xid)
+SELECT NULL::json UNION ALL SELECT NULL::json
 SELECT NULL::point UNION ALL SELECT NULL::point ORDER BY 1
+SELECT NULL::json INTERSECT SELECT NULL::json
+SELECT NULL::json EXCEPT SELECT NULL::json
 SELECT NULL::json AS j GROUP BY j
 SELECT NULL::json GROUP BY 1
+SELECT NULL::point UNION SELECT NULL::point
+SELECT ARRAY[NULL::json] UNION SELECT ARRAY[NULL::json]
 SELECT 'a' AS s ORDER BY s
+VALUES (max(1)), (NULL)
+VALUES (max(1) + false)
 VALUES (row_number() OVER ())
+VALUES (generate_series(1,2))
+VALUES ((SELECT max(1)))
 VALUES ((SELECT row_number() OVER ()))
 SELECT (SELECT max(i)) FROM ty GROUP BY 1
 SELECT (SELECT max(1)) FROM ty GROUP BY 1
+SELECT array_agg((SELECT max(i))) FROM ty
+SELECT array_agg((SELECT max(1))) FROM ty
+INSERT INTO ty(i) VALUES (generate_series(1,3))
+INSERT INTO ty(i) VALUES (generate_series(1,3)), (1)
+INSERT INTO ty(i) VALUES (max(1)+false)
 SELECT COALESCE(a,b) FROM (SELECT 'x' COLLATE "C" AS a, 'y' COLLATE "POSIX" AS b) t GROUP BY 1
 SELECT 1 FROM (SELECT 'x' COLLATE "C" AS a, 'y' COLLATE "POSIX" AS b) t ORDER BY a || b
+SELECT a || b FROM (SELECT 'x' COLLATE "C" AS a, 'y' COLLATE "POSIX" AS b) t
 SELECT 1 ORDER BY NULL
 SELECT 1 ORDER BY (-2147483648)
 SELECT 1 ORDER BY -1
@@ -154,11 +200,19 @@ SELECT 1 ORDER BY +1
 SELECT 1 ORDER BY 'x'
 SELECT 1 ORDER BY 'x'::text
 SELECT 1 GROUP BY NULL
+SELECT (ROW(NULL,1)).f1 UNION ALL SELECT NULL
+SELECT (ROW(NULL,1)).f1 UNION ALL SELECT 2
 SELECT array_agg(pg_advisory_unlock_all())
 SELECT array_agg(tsvector_update_trigger())
 SELECT COALESCE(tsvector_update_trigger(), NULL)
 SELECT NULL::trigger
 SELECT NULL::void
+SELECT plpgsql_call_handler() UNION ALL SELECT NULL
+SELECT (SELECT max(min(i))) FROM ty
+SELECT (SELECT max(min(t.i) + s.i) FROM ty s) FROM ty t
+SELECT max((SELECT min(s.i) FROM ty s)) FROM ty t
+SELECT max((SELECT min(t.i) FROM ty s)) FROM ty t
+SELECT (SELECT max((SELECT min(t.i)))) FROM ty t
 SELECT (SELECT max((SELECT t.i))) FROM ty t GROUP BY 1
 SELECT NULLIF(json_agg(1 ORDER BY a||b), NULL::json) FROM (SELECT 'x' COLLATE "C" a, 'y' COLLATE "POSIX" b) t
 SELECT json_agg(1 ORDER BY a||b) FROM (SELECT 'x' COLLATE "C" a, 'y' COLLATE "POSIX" b) t
