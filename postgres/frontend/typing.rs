@@ -24,7 +24,10 @@ pub fn type_of(expr: &ast::Expr, typer: &ExprTyper) -> ExprType {
         ast::Expr::RowId { .. } => ExprType::Builtin(BuiltinType::Integer),
         ast::Expr::Register { .. } | ast::Expr::Parameter(_) => {
             match typer.column_custom_type(expr) {
-                Some(ty) => ty,
+                Some(ty) => match expr {
+                    ast::Expr::Parameter(p) => ExprType::array(ty, p.custom_type().unwrap().array_dimensions),
+                    _ => ty,
+                },
                 None => typer
                     .register_column_type(expr)
                     .unwrap_or_else(|| typer.affinity_type(expr)),
