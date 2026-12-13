@@ -141,8 +141,26 @@ impl Typer<'_> {
                 .collect::<Result<_>>()?;
             clauses.push(sub.into_node(self, RECORDOID)?);
         }
-        if conflict.is_some() {
-            return Err(Unsupported::Node("ON CONFLICT").into());
+        if let Some(conflict) = conflict {
+            let mut level = self.clone();
+            level.bind(target.clone())?;
+            if let Some(index) = &conflict.index {
+                for item in &index.targets {
+                    clauses.push(level.typed(&item.expr)?)
+                }
+                if let Some(e) = &index.where_clause {
+                    clauses.push(level.predicate(e)?)
+                }
+            }
+            if let ast::UpsertDo::Set { sets, where_clause } = &conflict.do_clause {
+                let mut excluded = target.clone();
+                excluded.name = "excluded".into();
+                level.bind(excluded)?;
+                level.assign(target, sets, clauses)?;
+                if let Some(e) = where_clause {
+                    clauses.push(level.predicate(e)?)
+                }
+            }
         }
         Ok(())
     }
