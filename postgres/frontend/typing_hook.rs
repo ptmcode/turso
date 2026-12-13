@@ -143,6 +143,25 @@ impl<'a> SessionCatalog<'a> {
         if let Some(read) = crate::pg_type::type_input(oid) {
             return read(Some(self.conn), text).map(|_| ()).map_err(error);
         }
+        let element = if let Some(ty) = crate::pg_type::built_in_array_element(oid) {
+            ty.oid
+        } else {
+            let schema = self.conn.current_schema();
+            let Some((ty, array)) = crate::catalog::custom_type(&schema, oid) else {
+                return Ok(());
+            };
+            if !array {
+                return Ok(());
+            }
+            user_type_oid(ty.stored_name())
+        };
+        let array =
+            turso_core::read_text_array_of_texts(text).map_err(|e| error(e.into_error(text)))?;
+        for item in array.leaves().map_err(error)? {
+            if let turso_core::Value::Text(value) = item {
+                self.read_literal(element, value.as_str())?;
+            }
+        }
         Ok(())
     }
 
