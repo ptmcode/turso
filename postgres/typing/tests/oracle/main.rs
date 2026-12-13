@@ -410,6 +410,14 @@ fn analysis_only() {
         let source = &field.children[0].children[1];
         assert_eq!((field.ty, field.collation), (source.ty, source.collation));
     });
+    check(
+        "SELECT grouping(x) FROM ty GROUP BY GROUPING SETS ((x,y),(x),())",
+        |tree| {
+            let keys = &tree.query.group_keys;
+            assert_eq!(keys.len(), 2);
+            assert_eq!(tree.query.targets[0].children, keys[..1]);
+        },
+    );
 }
 
 #[test]
