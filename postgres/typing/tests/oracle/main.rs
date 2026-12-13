@@ -448,6 +448,9 @@ fn expanded_regressions() {
 #[ignore = "requires PG_DSN"]
 fn assignments() {
     let cases = [
+        "INSERT INTO ty VALUES ($1, $2) RETURNING i, t",
+        "INSERT INTO ty(i,i) VALUES (1,1) RETURNING i",
+        "INSERT INTO ty VALUES (1,'a') RETURNING max(i)",
         "UPDATE ty SET i=1 RETURNING row_number() OVER ()",
         "UPDATE ty SET i=1 RETURNING generate_series(1,2)",
         "UPDATE ty SET i=sum(i)",
@@ -456,9 +459,14 @@ fn assignments() {
         "UPDATE ty SET i=1,i=2",
         "DELETE FROM ty RETURNING count(*)",
         "UPDATE ty SET i=DEFAULT RETURNING i",
+        "INSERT INTO ty (i) VALUES (DEFAULT) RETURNING *",
         "UPDATE ty SET t=42 WHERE i=1 RETURNING t",
         "UPDATE ty SET i=1 FROM ty b WHERE ty.i=b.i RETURNING *",
         "UPDATE ty SET i=1 FROM ty b WHERE ty.i=b.i RETURNING b.i",
+        "INSERT INTO ty (i) VALUES ('nonsense') RETURNING i",
+        "INSERT INTO ty (i) SELECT '1' RETURNING i+1",
+        "INSERT INTO ty (t) VALUES (1),(NULL) RETURNING t",
+        "INSERT INTO ty DEFAULT VALUES RETURNING *",
         "UPDATE ty SET i=$1, t=i WHERE i=$2 RETURNING i, $1",
         "UPDATE ty SET i=now() RETURNING i",
         "UPDATE ty SET z=1",
