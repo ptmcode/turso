@@ -32,6 +32,7 @@ pub enum Syntax {
     ScalarArray(Vec<String>),
     Comparison(Vec<String>),
     ArrayQuery,
+    Row,
     BooleanTest(pg::BoolTestType),
     SqlValue(pg::SqlValueFunctionOp, i32),
     NamedArgument(String),
@@ -97,6 +98,7 @@ impl PostgreSQLTranslator {
                 exact_name(extract_key_columns(&c.collname)?.join("\0")),
             ),
             Node::AArrayExpr(a) => self.syntax_expr(Syntax::Array(a.location), list(&a.elements)?),
+            Node::RowExpr(r) => self.syntax_expr(Syntax::Row, list(&r.args)?),
             Node::NullTest(n) => {
                 let arg = Box::new(operand(&n.arg)?);
                 if n.nulltesttype() == pg::NullTestType::IsNotNull {
