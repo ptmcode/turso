@@ -3138,7 +3138,8 @@ impl PostgreSQLTranslator {
         // expressions that PostgreSQL finds different would compare as the same.
         if distinct_clause.iter().all(|node| node.node.is_none()) {
             let has_order_by = !select.sort_clause.is_empty();
-            if has_order_by
+            if self.analysis.is_none()
+                && has_order_by
                 && Self::has_collate(select.target_list.iter().chain(&select.sort_clause))
             {
                 return Err(ParseError::not_supported(
@@ -3147,12 +3148,16 @@ impl PostgreSQLTranslator {
             }
             return Ok(Some(ast::SelectDistinctness::Distinct));
         }
-        if Self::has_collate(distinct_clause.iter().chain(&select.sort_clause)) {
+        if self.analysis.is_none()
+            && Self::has_collate(distinct_clause.iter().chain(&select.sort_clause))
+        {
             return Err(ParseError::not_supported(
                 "COLLATE in a SELECT DISTINCT ON expression or in its ORDER BY",
             ));
         }
-        Self::reject_constant_that_is_not_a_position(distinct_clause, "DISTINCT ON")?;
+        if self.analysis.is_none() {
+            Self::reject_constant_that_is_not_a_position(distinct_clause, "DISTINCT ON")?;
+        }
         let exprs = distinct_clause
             .iter()
             .map(|node| self.translate_expr(node).map(Box::new))
@@ -6638,6 +6643,9 @@ impl PostgreSQLTranslator {
         &self,
         sort_clause: &[pg_query::protobuf::Node],
     ) -> Result<Vec<ast::SortedColumn>, ParseError> {
+        if self.analysis.is_some() {
+            return self.translate_order_by(sort_clause);
+        }
         let sort_exprs = sort_clause.iter().filter_map(|node| match &node.node {
             Some(pg_query::protobuf::node::Node::SortBy(sort_by)) => sort_by.node.as_deref(),
             _ => None,

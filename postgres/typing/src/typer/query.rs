@@ -51,9 +51,6 @@ impl TypedExpr {
 impl Typer<'_> {
     pub(super) fn query(&self, select: &ast::Select, output: bool) -> Result<TypedQuery> {
         let (mut level, clauses) = self.enter(&select.with)?;
-        if !select.order_by.is_empty() || select.limit.is_some() {
-            return Err(Unsupported::Node("sort or limit").into());
-        }
         let mut q = level.one_select(
             &select.body.select,
             output && select.body.compounds.is_empty(),
@@ -62,6 +59,28 @@ impl Typer<'_> {
             return Err(Unsupported::Node("set operation").into());
         }
         q.clauses.extend(clauses);
+        for key in &select.order_by {
+            let value = level.sort_target(level.sort_operand(&key.expr), &q)?;
+            level.check_sort_operator(&key.expr, &value)?;
+            if !q.targets.contains(&value) {
+                if !select.body.compounds.is_empty() {
+                    return Err(reject("0A000", "set operation order expression"));
+                }
+                if matches!(
+                    select.body.select,
+                    ast::OneSelect::Select {
+                        distinctness: Some(ast::SelectDistinctness::Distinct),
+                        ..
+                    }
+                ) {
+                    return Err(reject("42P10", "DISTINCT order expression"));
+                }
+            }
+            q.clauses.push(value)
+        }
+        if select.limit.is_some() {
+            return Err(Unsupported::Node("limit").into());
+        }
         level.finish_select(&select.body.select, &mut q)?;
         if output {
             q.targets = q
@@ -109,15 +128,24 @@ impl Typer<'_> {
                 if let Some(from) = from {
                     self.bind_from(from, &mut q.clauses)?
                 }
-                if distinctness.is_some() {
-                    return Err(Unsupported::Node("DISTINCT").into());
-                }
                 if group_by.is_some() {
                     return Err(Unsupported::Node("GROUP BY").into());
                 }
                 self.targets(columns, &mut q, output)?;
                 if let Some(e) = where_clause {
                     q.clauses.push(self.predicate(e)?)
+                }
+                if let Some(d) = distinctness {
+                    if matches!(d, ast::SelectDistinctness::Distinct) {
+                        for value in &q.targets {
+                            self.require_comparison(&self.output(value.clone())?, false)?;
+                        }
+                    }
+                    for item in d.exprs() {
+                        let value = self.sort_target(item, &q)?;
+                        self.require_comparison(&value, false)?;
+                        q.clauses.push(value)
+                    }
                 }
             }
         }
@@ -279,6 +307,56 @@ impl Typer<'_> {
         })
     }
 
+    fn sort_target(&self, expr: &Expr, q: &TypedQuery) -> Result<TypedExpr> {
+        // findTargetlistEntrySQL92 accepts only integer A_Const nodes.
+        // The scanner classifies the magnitude before folding a minus sign.
+        let expr = match expr {
+            Expr::FunctionCall { name, args, .. }
+                if matches!(
+                    Syntax::lookup(self.syntax, name.as_str()),
+                    Some(Syntax::Literal(_))
+                ) =>
+            {
+                &args[0]
+            }
+            _ => expr,
+        };
+        if let Expr::Literal(literal) = expr {
+            let Literal::Numeric(n) = literal else {
+                return Err(reject("42601", "non-integer sort position"));
+            };
+            let i = n
+                .strip_prefix('-')
+                .unwrap_or(n)
+                .parse::<i32>()
+                .map_err(|_| reject("42601", "non-integer sort position"))?;
+            if i == 0 || n.starts_with('-') {
+                return Err(reject("42P10", "sort position"));
+            }
+            let value = q
+                .targets
+                .get(i as usize - 1)
+                .ok_or_else(|| reject("42P10", "sort position"))?;
+            return self.output(value.clone());
+        }
+        if let Expr::Id(n) = expr {
+            let mut matches = q
+                .names
+                .iter()
+                .zip(&q.targets)
+                .filter(|(label, _)| label.as_str() == n.as_str());
+            if let Some((_, target)) = matches.next() {
+                if matches.any(|(_, t)| t != target) {
+                    return Err(reject(
+                        "42702",
+                        format!("ORDER BY \"{}\" is ambiguous", n.as_str()),
+                    ));
+                }
+                return self.output(target.clone());
+            }
+        }
+        self.output(self.typed(expr)?)
+    }
     fn whole_row(&self, r: &Relation, depth: usize, relation: usize) -> Result<TypedExpr> {
         self.node(
             Kind::Column {
