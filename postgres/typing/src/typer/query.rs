@@ -132,11 +132,7 @@ impl Typer<'_> {
             level.check_sort_collations()?;
         }
         if output {
-            q.targets = q
-                .targets
-                .into_iter()
-                .map(|e| self.output(e))
-                .collect::<Result<_>>()?;
+            q.targets = self.output_columns(q.targets)?;
         }
         // expandRecordVariable needs the source field types after the
         // subquery scope has gone away. RECORDOID alone has no descriptor.
@@ -148,6 +144,10 @@ impl Typer<'_> {
             }
         }
         Ok(q)
+    }
+
+    fn output_columns(&self, targets: Vec<TypedExpr>) -> Result<Vec<TypedExpr>> {
+        targets.into_iter().map(|e| self.output(e)).collect()
     }
 
     fn enter(&self, with: &Option<ast::With>) -> Result<(Self, Vec<TypedExpr>)> {
