@@ -477,6 +477,23 @@ impl Typer<'_> {
                 r
             }
             ast::SelectTable::TableCall(n, args, alias) => {
+                if let Some(Syntax::TableSample {
+                    relation,
+                    method,
+                    repeatable,
+                }) = Syntax::lookup(self.syntax, n.name.as_str())
+                {
+                    let mut table = self.relation(relation)?;
+                    if !matches!(table.relkind, Some('r' | 'm' | 'p')) {
+                        return Err(reject("0A000", "TABLESAMPLE relation"));
+                    }
+                    if let Some(alias) = alias {
+                        table.name = alias.name().as_str().into();
+                        table.namespace = 0;
+                    }
+                    clauses.push(self.table_sample(method, args, *repeatable)?);
+                    return self.bind(table);
+                }
                 if let Some(Syntax::TableFunction {
                     name,
                     alias,
@@ -619,6 +636,69 @@ impl Typer<'_> {
             }
         };
         self.bind(rel)
+    }
+
+    // parse_clause.c transformRangeTableSample uses an exact (internal)
+    // lookup. The sampling percentage is an argument of the method, not
+    // an argument of the handler function.
+    fn table_sample(
+        &self,
+        method: &[String],
+        args: &[Box<Expr>],
+        repeatable: bool,
+    ) -> Result<TypedExpr> {
+        let missing = || reject("42704", "TABLESAMPLE method");
+        let (name, path) = self.lookup(method).map_err(|err| match err {
+            Error::Rejected(e) if e.sqlstate() == "3F000" => missing(),
+            other => other,
+        })?;
+        let handlers = self.catalog.pg_proc(name);
+        let handler = path
+            .iter()
+            .find_map(|ns| {
+                handlers
+                    .iter()
+                    .find(|p| p.namespace == *ns && p.arg_types == [INTERNALOID])
+            })
+            .ok_or_else(missing)?;
+        if handler.result
+            != self
+                .catalog
+                .pg_type_oid("tsm_handler")
+                .ok_or(Unsupported::TypeName)?
+        {
+            return Err(reject("42809", "TABLESAMPLE handler type"));
+        }
+        // FIXME(pg-tablesample): SYSTEM and BERNOULLI both take one float4
+        // and support REPEATABLE. An injectable TsmRoutine descriptor would
+        // supply the argument types and repeatability of extension methods.
+        if handler.namespace != PG_CATALOG_NAMESPACE || !matches!(name, "system" | "bernoulli") {
+            return Err(Unsupported::Node("sampling method metadata").into());
+        }
+        if args.len() != 1 + usize::from(repeatable) {
+            return Err(reject("2202H", "TABLESAMPLE argument count"));
+        }
+        // The current FROM items are lateral-only during this step.
+        let mut level = self.clone();
+        *level.scopes.last_mut().unwrap() = Scope::default();
+        let mut children = Vec::new();
+        for (arg, oid) in args.iter().zip([700, 701]) {
+            let value = level.typed(arg)?;
+            if value.has_aggregate() {
+                return Err(reject("42803", "aggregate in TABLESAMPLE"));
+            }
+            if value.has_window() {
+                return Err(reject("42P20", "window in TABLESAMPLE"));
+            }
+            children.push(level.specific_type(value, oid)?);
+        }
+        self.node(
+            Kind::TableSample {
+                handler: handler.oid as u32,
+            },
+            handler.result,
+            children,
+        )
     }
 
     pub(super) fn bind(&mut self, rel: Relation) -> Result<()> {
