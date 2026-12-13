@@ -88,14 +88,15 @@ fn ask_tursopg(tursopg: &Connection, pg: &LivePg, select: &str) -> Answer {
         Ok(statement) => statement,
         Err(error) => return answer_of_error(error.to_string()),
     };
-    let info = match statement.get_column_type_info(0) {
-        Ok(info) => info,
-        Err(error) => return Answer::Error(error.to_string()),
-    };
-    let Some(ty) = info.as_ref().and_then(|info| info.dialect_type) else {
-        let name = info.map_or_else(|| "none".to_string(), |info| info.declared_name);
-        return Answer::NoType(name);
-    };
+    let analyzed = statement
+        .result_type(0)
+        .unwrap_or_else(|| panic!("no analyzed type: {select}"));
+    let ty = statement
+        .get_column_type_info(0)
+        .unwrap_or_else(|err| panic!("missing result metadata: {select}: {err}"))
+        .and_then(|info| info.dialect_type)
+        .unwrap_or_else(|| panic!("no PostgreSQL type: {select}"));
+    assert_eq!(ty, analyzed, "{select}");
     let oid = i64::from(ty.id.0);
     let name = pg
         .format_type(oid)

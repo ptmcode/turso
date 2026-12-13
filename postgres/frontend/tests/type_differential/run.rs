@@ -7,8 +7,6 @@ use crate::live_pg::ServerError;
 pub enum Answer {
     /// The PostgreSQL type that tursopg gives the column.
     Type(String),
-    /// tursopg gives the column no PostgreSQL type. Holds its type name.
-    NoType(String),
     /// The error of the statement.
     Error(String),
     /// The PostgreSQL typer can't type the statement. Holds the reason.
@@ -138,9 +136,7 @@ impl Run {
                 return;
             }
             (Expected::Value(_) | Expected::Error(_), Answer::Type(_)) => None,
-            (Expected::Value(_), Answer::NoType(_)) => Some("tursopg has no PostgreSQL type"),
             (Expected::Value(_), Answer::Error(_)) => Some("only tursopg fails"),
-            (Expected::Error(_), Answer::NoType(_)) => Some("only PostgreSQL fails"),
         };
         let expected = match expected {
             Expected::Value(value) => format!("{value:?}"),
