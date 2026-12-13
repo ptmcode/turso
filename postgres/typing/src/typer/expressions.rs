@@ -229,6 +229,15 @@ impl Typer<'_> {
                 self.construct("between", 16, vec![left, self.boolean(right)?])
             }
             Expr::InList { lhs, not, rhs } => self.in_list(self.typed(lhs)?, self.list(rhs)?, *not),
+            Expr::InSelect { lhs, not, rhs } => {
+                self.compare_query(&[if *not { "<>".into() } else { "=".into() }], lhs, rhs)
+            }
+            Expr::Exists(q) => self.construct(
+                "exists",
+                16,
+                vec![self.query(q, true)?.into_node(self, RECORDOID)?],
+            ),
+            Expr::Subquery(q) => self.scalar_query(q, false),
             Expr::Like {
                 lhs,
                 rhs,
@@ -324,10 +333,30 @@ impl Typer<'_> {
                 Ok(self.record(*location, array))
             }
             Some(Syntax::Operator(location, names)) => {
+                if let [l, r] = args {
+                    if let Expr::Subquery(q) = r.as_ref() {
+                        if self.is_row(l) {
+                            let comparison = self.compare_query(names, l, q)?;
+                            return Ok(self.record(*location, comparison));
+                        }
+                    }
+                }
                 let op = self.operator(names, self.list(args)?, false)?;
                 Ok(self.record(*location, op))
             }
             Some(Syntax::ScalarArray(name)) => self.operator(name, self.list(args)?, true),
+            Some(Syntax::Comparison(name)) => {
+                let Expr::Subquery(q) = args[1].as_ref() else {
+                    unreachable!()
+                };
+                self.compare_query(name, &args[0], q)
+            }
+            Some(Syntax::ArrayQuery) => {
+                let Expr::Subquery(q) = args[0].as_ref() else {
+                    unreachable!()
+                };
+                self.scalar_query(q, true)
+            }
             Some(Syntax::Row) => self.node(Kind::Row, RECORDOID, self.expression_list(args)?),
             Some(Syntax::Json(j)) => self.json(j, self.list(args)?),
             Some(Syntax::JsonValue(format)) => self.json_value(*format, self.typed(&args[0])?),
@@ -395,7 +424,6 @@ impl Typer<'_> {
             }
             Some(Syntax::Sort(_)) => unreachable!("sort syntax is handled at the ordering clause"),
             Some(Syntax::NamedArgument(_)) => self.typed(&args[0]),
-            Some(_) => Err(Unsupported::Call.into()),
             None => match name {
                 "COALESCE" | "__pg_least" | "__pg_greatest" => {
                     let items = self.list(args)?;
@@ -444,6 +472,11 @@ impl Typer<'_> {
             },
         }
     }
+    fn is_row(&self, e: &Expr) -> bool {
+        matches!(e,Expr::FunctionCall{name,..} if matches!(Syntax::lookup(self.syntax,name.as_str()),Some(Syntax::Row)))
+            || matches!(e,Expr::Parenthesized(items) if items.len()>1)
+    }
+
     fn case(
         &self,
         base: Option<&Expr>,

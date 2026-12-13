@@ -49,6 +49,63 @@ impl TypedExpr {
 }
 
 impl Typer<'_> {
+    pub(super) fn scalar_query(&self, q: &ast::Select, array: bool) -> Result<TypedExpr> {
+        let sub = self.query(q, true)?;
+        let [target] = sub.targets.as_slice() else {
+            return Err(reject("42601", "scalar subquery width"));
+        };
+        // get_promoted_array_type adds a dimension when the element
+        // is itself an array. A vector can have its own array type.
+        let oid = if array {
+            let row = self.type_row(target.oid())?;
+            if row.array_type == 0 && row.array_element != 0 {
+                target.oid()
+            } else {
+                self.array_type(target.oid())?
+            }
+        } else {
+            target.oid()
+        };
+        let collation = target.collation;
+        let modifier = target.ty.modifier;
+        let mut node = sub.into_node(self, oid)?;
+        node.collation = collation;
+        node.ty.modifier = modifier;
+        Ok(node)
+    }
+
+    pub(super) fn compare_query(
+        &self,
+        names: &[String],
+        lhs: &Expr,
+        q: &ast::Select,
+    ) -> Result<TypedExpr> {
+        let sub = self.query(q, true)?;
+        let left = self.typed(lhs)?;
+        let args = if left.kind == Kind::Row {
+            left.children
+        } else {
+            vec![left]
+        };
+        let outputs = sub
+            .targets
+            .iter()
+            .enumerate()
+            .map(|(i, target)| {
+                let mut e = self.node(Kind::QueryOutput(i), target.oid(), vec![])?;
+                e.ty = target.ty;
+                e.collation = target.collation;
+                Ok(e)
+            })
+            .collect::<Result<_>>()?;
+        let comparison = self.row_compare(names, args, outputs)?;
+        self.construct(
+            "subquery comparison",
+            16,
+            vec![comparison, sub.into_node(self, RECORDOID)?],
+        )
+    }
+
     pub(super) fn query(&self, select: &ast::Select, output: bool) -> Result<TypedQuery> {
         self.query_body(select, output, None)
     }
@@ -403,6 +460,20 @@ impl Typer<'_> {
                     r.name = a.name().as_str().into();
                     r.namespace = 0
                 }
+                r
+            }
+            ast::SelectTable::Select {
+                select,
+                alias,
+                lateral,
+            } => {
+                let mut inner = self.clone();
+                if !lateral {
+                    *inner.scopes.last_mut().unwrap() = Scope::default();
+                }
+                let sub = inner.query(select, true)?;
+                let r = sub.relation(alias.as_ref().map_or("", |a| a.name().as_str()));
+                clauses.push(sub.into_node(self, RECORDOID)?);
                 r
             }
             ast::SelectTable::Sub(f, None) => return self.bind_from(f, clauses),
