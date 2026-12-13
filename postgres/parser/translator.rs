@@ -6389,6 +6389,9 @@ impl PostgreSQLTranslator {
         when_null: &str,
     ) -> Result<Option<Box<ast::Expr>>, ParseError> {
         let value = self.translate_expr(node)?;
+        if self.analysis.is_some() {
+            return Ok(Some(Box::new(value)));
+        }
         match &value {
             ast::Expr::Literal(ast::Literal::Null) => return Ok(None),
             ast::Expr::Literal(ast::Literal::Numeric(n))

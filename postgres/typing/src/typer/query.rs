@@ -78,8 +78,16 @@ impl Typer<'_> {
             }
             q.clauses.push(value)
         }
-        if select.limit.is_some() {
-            return Err(Unsupported::Node("limit").into());
+        if let Some(limit) = &select.limit {
+            for e in limit.offset.iter().chain([&limit.expr]) {
+                let input = level.typed(e)?;
+                input.check_scalar("LIMIT")?;
+                let e = level.convert(input, ty(20), Coercion::Assignment)?;
+                if e.contains(|k| matches!(k, Kind::Column { depth: 0, .. })) {
+                    return Err(reject("42P10", "LIMIT variable"));
+                }
+                q.clauses.push(e);
+            }
         }
         level.finish_select(&select.body.select, &mut q)?;
         if output {
