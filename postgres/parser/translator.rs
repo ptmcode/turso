@@ -30,6 +30,7 @@ use pg_query::{NodeRef, ParseResult};
 use turso_ast as ast;
 use turso_ast::GroupBy;
 
+pub mod analysis;
 mod type_names;
 pub use type_names::TypeResolution;
 use type_names::{cast_target_type, check_type_is_supported, takes_modifier_in_cast};
@@ -110,6 +111,7 @@ pub struct NameUse {
 /// Translates a PostgreSQL query into Turso's AST
 #[derive(Default)]
 pub struct PostgreSQLTranslator {
+    analysis: Option<std::cell::RefCell<Vec<analysis::Syntax>>>,
     translating_index: std::cell::Cell<bool>,
     /// Set while a CREATE TABLE or ALTER TABLE statement is being translated.
     translating_table_definition: std::cell::Cell<bool>,
@@ -3961,6 +3963,11 @@ impl PostgreSQLTranslator {
             }
             Some(Node::FuncCall(f)) => check_xml_function(&f.funcname)?,
             _ => {}
+        }
+        if self.analysis.is_some() {
+            if let Some(expr) = self.preserve_syntax(node)? {
+                return Ok(expr);
+            }
         }
         match &node.node {
             Some(pg_query::protobuf::node::Node::ColumnRef(col_ref)) => {

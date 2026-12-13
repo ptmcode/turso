@@ -1,0 +1,115 @@
+//! Translation before execution rewrites. A call-shaped expression can carry
+//! syntax that Turso's execution AST does not distinguish. Its name indexes
+//! this statement's annotations. SQL identifiers cannot contain NUL.
+use super::{
+    ast, exact_name, extract_key_columns, function_call, ParseError, ParseResult,
+    PostgreSQLTranslator,
+};
+use pg_query::protobuf::{self as pg, node::Node};
+
+#[derive(Debug)]
+pub struct ParsedStatement {
+    pub stmt: ast::Stmt,
+    pub syntax: Vec<Syntax>,
+}
+
+#[derive(Debug)]
+pub enum Syntax {
+    Function {
+        location: i32,
+        name: Vec<String>,
+        variadic: bool,
+    },
+    NamedArgument(String),
+}
+
+impl Syntax {
+    pub fn lookup<'a>(syntax: &'a [Self], name: &str) -> Option<&'a Self> {
+        let i: usize = name.strip_prefix('\0')?.parse().ok()?;
+        syntax.get(i)
+    }
+}
+
+impl PostgreSQLTranslator {
+    /// Keeps the operands and names as written for PostgreSQL parse analysis.
+    /// An annotated statement is input for typing only.
+    pub fn translate_for_analysis(
+        mut self,
+        parsed: &ParseResult,
+    ) -> Result<ParsedStatement, ParseError> {
+        self.analysis = Some(Default::default());
+        let stmt = self.translate(parsed)?;
+        Ok(ParsedStatement {
+            stmt,
+            syntax: self.analysis.unwrap().into_inner(),
+        })
+    }
+
+    pub(super) fn preserve_syntax(&self, node: &pg::Node) -> Result<Option<ast::Expr>, ParseError> {
+        use ast::Expr;
+        let expr = |n: &pg::Node| self.translate_expr(n);
+        let list = |ns: &[pg::Node]| ns.iter().map(expr).collect::<Result<Vec<_>, _>>();
+        let operand =
+            |n: &Option<Box<pg::Node>>| expr(n.as_ref().expect("operand in the parse tree"));
+        let Some(node) = &node.node else {
+            return Ok(None);
+        };
+        Ok(Some(match node {
+            Node::FuncCall(f) => {
+                let name = self.syntax_name(Syntax::Function {
+                    location: f.location,
+                    name: extract_key_columns(&f.funcname)?,
+                    variadic: f.func_variadic,
+                });
+                let filter_over = ast::FunctionTail {
+                    filter_clause: f.agg_filter.as_deref().map(expr).transpose()?.map(Box::new),
+                    over_clause: f
+                        .over
+                        .as_ref()
+                        .map(|w| self.translate_window_def(w))
+                        .transpose()?
+                        .map(Box::new),
+                };
+                if f.agg_star {
+                    Expr::FunctionCallStar {
+                        name,
+                        filter_over,
+                        schema_expr: Default::default(),
+                    }
+                } else {
+                    let order = self.translate_order_by(&f.agg_order)?;
+                    let (order_by, within_group) = if f.agg_within_group {
+                        (vec![], order)
+                    } else {
+                        (order, vec![])
+                    };
+                    Expr::FunctionCall {
+                        name,
+                        distinctness: f.agg_distinct.then_some(ast::Distinctness::Distinct),
+                        args: list(&f.args)?.into_iter().map(Box::new).collect(),
+                        order_by,
+                        within_group,
+                        filter_over,
+                        schema_expr: Default::default(),
+                    }
+                }
+            }
+            Node::NamedArgExpr(a) => self.syntax_expr(
+                Syntax::NamedArgument(a.name.clone()),
+                vec![operand(&a.arg)?],
+            ),
+            _ => return Ok(None),
+        }))
+    }
+
+    pub(super) fn syntax_expr(&self, syntax: Syntax, args: Vec<ast::Expr>) -> ast::Expr {
+        function_call(self.syntax_name(syntax).as_str(), args)
+    }
+
+    pub(super) fn syntax_name(&self, syntax: Syntax) -> ast::Name {
+        let mut annotations = self.analysis.as_ref().unwrap().borrow_mut();
+        let name = exact_name(format!("\0{}", annotations.len()));
+        annotations.push(syntax);
+        name
+    }
+}
