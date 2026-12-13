@@ -3181,6 +3181,11 @@ impl PostgreSQLTranslator {
                 Some(pg_query::protobuf::node::Node::RangeVar(range_var)) => {
                     self.translate_range_var(range_var)?
                 }
+                Some(pg_query::protobuf::node::Node::RangeTableSample(sample))
+                    if self.analysis.is_some() =>
+                {
+                    self.table_sample(sample)?
+                }
                 Some(pg_query::protobuf::node::Node::JoinExpr(join_expr)) => {
                     // A JoinExpr as a comma-separated item — flatten its joins
                     let nested = self.translate_join_expr(join_expr)?;
@@ -3229,6 +3234,14 @@ impl PostgreSQLTranslator {
         from_item: &pg_query::protobuf::Node,
     ) -> Result<ast::FromClause, ParseError> {
         match &from_item.node {
+            Some(pg_query::protobuf::node::Node::RangeTableSample(sample))
+                if self.analysis.is_some() =>
+            {
+                Ok(ast::FromClause {
+                    select: Box::new(self.table_sample(sample)?),
+                    joins: vec![],
+                })
+            }
             Some(pg_query::protobuf::node::Node::RangeVar(range_var)) => {
                 let select_table = self.translate_range_var(range_var)?;
 
@@ -3802,6 +3815,11 @@ impl PostgreSQLTranslator {
                 Some(pg_query::protobuf::node::Node::RangeVar(range_var)) => {
                     self.translate_range_var(range_var)?
                 }
+                Some(pg_query::protobuf::node::Node::RangeTableSample(sample))
+                    if self.analysis.is_some() =>
+                {
+                    self.table_sample(sample)?
+                }
                 Some(pg_query::protobuf::node::Node::JoinExpr(nested_join)) => {
                     self.flatten_join_tree(nested_join, joins)?
                 }
@@ -3829,6 +3847,11 @@ impl PostgreSQLTranslator {
             match &rarg.node {
                 Some(pg_query::protobuf::node::Node::RangeVar(range_var)) => {
                     self.translate_range_var(range_var)?
+                }
+                Some(pg_query::protobuf::node::Node::RangeTableSample(sample))
+                    if self.analysis.is_some() =>
+                {
+                    self.table_sample(sample)?
                 }
                 Some(pg_query::protobuf::node::Node::JoinExpr(nested_join)) => {
                     ast::SelectTable::Sub(self.translate_join_expr(nested_join)?, None)

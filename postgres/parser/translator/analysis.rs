@@ -48,6 +48,11 @@ pub enum Syntax {
     Sort(Vec<String>),
     NamedArgument(String),
     RecursiveCte(String),
+    TableSample {
+        relation: Box<ast::QualifiedName>,
+        method: Vec<String>,
+        repeatable: bool,
+    },
     TableFunction {
         name: String,
         alias: Option<String>,
@@ -347,6 +352,34 @@ impl PostgreSQLTranslator {
 
     pub(super) fn syntax_expr(&self, syntax: Syntax, args: Vec<ast::Expr>) -> ast::Expr {
         function_call(self.syntax_name(syntax).as_str(), args)
+    }
+
+    pub(super) fn table_sample(
+        &self,
+        sample: &pg::RangeTableSample,
+    ) -> Result<ast::SelectTable, ParseError> {
+        let Some(Node::RangeVar(table)) = &sample.relation.as_ref().unwrap().node else {
+            return Err(ParseError::not_supported("sampling a derived table"));
+        };
+        let ast::SelectTable::Table(relation, alias, _) = self.translate_range_var(table)? else {
+            unreachable!("range variable must translate to a table")
+        };
+        let syntax = Syntax::TableSample {
+            relation: Box::new(relation),
+            method: extract_key_columns(&sample.method)?,
+            repeatable: sample.repeatable.is_some(),
+        };
+        let args = sample
+            .args
+            .iter()
+            .chain(sample.repeatable.as_deref())
+            .map(|item| self.translate_expr(item).map(Box::new))
+            .collect::<Result<_, _>>()?;
+        Ok(ast::SelectTable::TableCall(
+            ast::QualifiedName::single(self.syntax_name(syntax)),
+            args,
+            alias,
+        ))
     }
 
     pub(super) fn range_call(
