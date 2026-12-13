@@ -3316,6 +3316,9 @@ impl PostgreSQLTranslator {
         &self,
         range_func: &pg_query::protobuf::RangeFunction,
     ) -> Result<ast::SelectTable, ParseError> {
+        if self.analysis.is_some() {
+            return self.range_call(range_func);
+        }
         // RangeFunction.functions is a list of function-call items.
         // Each item is a List node whose first element is the FuncCall.
         if range_func.functions.len() > 1 {

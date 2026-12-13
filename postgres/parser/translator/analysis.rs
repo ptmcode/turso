@@ -48,6 +48,13 @@ pub enum Syntax {
     Sort(Vec<String>),
     NamedArgument(String),
     RecursiveCte(String),
+    TableFunction {
+        name: String,
+        alias: Option<String>,
+        columns: Vec<String>,
+        definitions: Vec<Vec<(String, ast::Type)>>,
+        ordinality: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -340,6 +347,71 @@ impl PostgreSQLTranslator {
 
     pub(super) fn syntax_expr(&self, syntax: Syntax, args: Vec<ast::Expr>) -> ast::Expr {
         function_call(self.syntax_name(syntax).as_str(), args)
+    }
+
+    pub(super) fn range_call(
+        &self,
+        range: &pg::RangeFunction,
+    ) -> Result<ast::SelectTable, ParseError> {
+        let mut args = vec![];
+        let mut name = None;
+        let mut definitions = Vec::new();
+        for item in &range.functions {
+            let call = match &item.node {
+                Some(Node::List(l)) => l
+                    .items
+                    .first()
+                    .ok_or_else(|| ParseError::internal_error("empty FROM function"))?,
+                _ => item,
+            };
+            let Some(Node::FuncCall(f)) = &call.node else {
+                return Err(ParseError::not_supported("FROM expression"));
+            };
+            if name.is_none() {
+                name = extract_key_columns(&f.funcname)?.pop();
+            }
+            let mut fields = range.coldeflist.as_slice();
+            if let Some(Node::List(l)) = &item.node {
+                if let Some(Node::List(inner)) = l.items.get(1).and_then(|n| n.node.as_ref()) {
+                    if !fields.is_empty() {
+                        return Err(ParseError::not_supported("two column definition lists"));
+                    }
+                    fields = &inner.items;
+                }
+            }
+            let fields = fields
+                .iter()
+                .map(|field| {
+                    let Some(Node::ColumnDef(col)) = &field.node else {
+                        return Err(ParseError::internal_error("invalid record column"));
+                    };
+                    let ty = col
+                        .type_name
+                        .as_ref()
+                        .ok_or_else(|| ParseError::internal_error("missing record column type"))?;
+                    Ok((col.colname.clone(), written_type(ty)?))
+                })
+                .collect::<Result<Vec<_>, ParseError>>()?;
+            args.push(Box::new(self.translate_expr(call)?));
+            definitions.push(fields);
+        }
+        let syntax = Syntax::TableFunction {
+            name: name.expect("nonempty FROM functions"),
+            alias: range.alias.as_ref().map(|a| a.aliasname.clone()),
+            columns: range
+                .alias
+                .as_ref()
+                .map(|a| extract_key_columns(&a.colnames))
+                .transpose()?
+                .unwrap_or_default(),
+            definitions,
+            ordinality: range.ordinality,
+        };
+        Ok(ast::SelectTable::TableCall(
+            ast::QualifiedName::single(self.syntax_name(syntax)),
+            args,
+            None,
+        ))
     }
 
     pub(super) fn syntax_name(&self, syntax: Syntax) -> ast::Name {
