@@ -490,6 +490,100 @@ fn assignments() {
 
 #[test]
 #[ignore = "requires PG_DSN"]
+fn typed_children_without_execution() {
+    let pg = connection(LivePg::connect_from_env());
+    pg.query(
+        r#"CREATE TEMP TABLE ty (v varchar(5) COLLATE "C", i int);
+        CREATE FUNCTION pg_temp.f(x integer, y integer DEFAULT 0) RETURNS bigint
+          LANGUAGE SQL AS 'SELECT 1::bigint / 0';
+        CREATE FUNCTION pg_temp.f(x text) RETURNS text
+          LANGUAGE SQL AS 'SELECT x';
+        CREATE TEMP VIEW observed AS
+          SELECT v, coalesce(v,v) AS c, CASE WHEN true THEN v ELSE v END AS k,
+                 nullif(v,v) AS n, ARRAY[v,v] AS a FROM ty"#,
+    )
+    .unwrap();
+    let s = Snapshot::read(&pg);
+    let sql="SELECT 'a', NULL, pg_typeof('a'), pg_typeof(NULL), pg_temp.f(1),
+          pg_temp.f('x'), array_append(ARRAY[i],2::bigint), (i+1)::bigint IS NULL,
+          $1+i, v, coalesce(v,v), CASE WHEN true THEN v ELSE v END, nullif(v,v), ARRAY[v,v] FROM ty";
+    let stmt = PostgreSQLTranslator::new()
+        .translate_for_analysis(&parse(sql).unwrap())
+        .unwrap();
+    let mut tree = analyze(&pg, &s, &stmt).unwrap();
+    let expected = reference(&pg, sql);
+    assert_eq!(observe(&tree, &s, &mut Coverage::default()), expected);
+    let t = &tree.query.targets;
+    assert_eq!((t[0].ty.id.0, t[1].ty.id.0), (25, 25));
+    let args = pg
+        .query("SELECT pg_typeof('a')::oid, pg_typeof(NULL)::oid")
+        .unwrap();
+    for (call, oid) in t[2..4].iter().zip(&args[0]) {
+        assert_eq!(call.children[0].ty.id.0.to_string(), *oid.as_ref().unwrap());
+        assert_eq!(call.argument_types, [705]);
+    }
+    assert_ne!(t[4].kind, t[5].kind);
+    assert!(
+        matches!(t[4].kind,Kind::Function{oid,..} if s.pg_proc("f").iter().any(|p|p.oid==i64::from(oid) && p.default_count==1))
+    );
+    assert_eq!(t[6].argument_types, [1016, 20]);
+    assert_eq!(t[6].children[0].children[0].ty.id.0, 1007);
+    assert_eq!(tree.parameters, [23]);
+    assert!(matches!(
+        t[7].children[0].children[0].kind,
+        Kind::Operator { oid: 551, .. }
+    ));
+    let attrs = pg
+        .query(
+            "SELECT atttypid,atttypmod,attcollation FROM pg_attribute
+          WHERE attrelid='observed'::regclass AND attnum>0 ORDER BY attnum",
+        )
+        .unwrap();
+    assert_eq!(attrs.len(), t[9..].len());
+    for (node, row) in t[9..].iter().zip(attrs) {
+        assert_eq!(
+            vec![
+                Some(node.ty.id.0.to_string()),
+                Some(node.ty.modifier.0.to_string()),
+                Some(node.collation.to_string())
+            ],
+            row,
+            "{node:?}"
+        );
+    }
+    // A plausible result OID is still invalid for the selected function.
+    let original = tree.query.targets[4].ty;
+    tree.query.targets[4].ty.id.0 = 25;
+    assert!(tree.validate(&s).is_err());
+    tree.query.targets[4].ty = original;
+    // Keep the correct boolean parent and replace a child with a valid
+    // but incorrect type. A result-only comparison would accept this.
+    tree.query.targets[7].children[0].ty.id.0 = 25;
+    let corrupted = observe(&tree, &s, &mut Coverage::default());
+    assert!(matches!(corrupted, Observation::Invalid(_)));
+    assert_eq!(compare(&expected, &corrupted), Verdict::Mismatch);
+    let sql = "SELECT $1, $2";
+    let stmt = PostgreSQLTranslator::new()
+        .translate_for_analysis(&parse(sql).unwrap())
+        .unwrap();
+    let declared = turso_pg_typing::analyze(
+        &stmt,
+        &s,
+        Inputs {
+            read_literal: Some(&|oid, text| s.read_literal(&pg, oid, text)),
+            parameters: &[20, 16],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        observe(&declared, &s, &mut Coverage::default()),
+        Observation::Types(vec![20, 16], vec![20, 16])
+    );
+}
+
+#[test]
+#[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
     let ddl = lines.next().unwrap();
