@@ -116,6 +116,24 @@ impl<'a> SessionCatalog<'a> {
         })
     }
 
+    fn read_literal(
+        &self,
+        oid: i64,
+        text: &str,
+    ) -> std::result::Result<(), turso_pg_typing::resolve::ResolveError> {
+        let error = |e: turso_core::LimboError| {
+            let report = crate::error::ErrorReport::from(&e);
+            turso_pg_typing::resolve::ResolveError::Analysis {
+                code: report.sqlstate,
+                step: report.message,
+            }
+        };
+        if let Some(read) = crate::pg_type::type_input(oid) {
+            return read(Some(self.conn), text).map(|_| ()).map_err(error);
+        }
+        Ok(())
+    }
+
     fn relations(
         &self,
         names: &[(Option<String>, String)],
