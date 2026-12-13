@@ -1,4 +1,5 @@
 // PostgreSQL 18.6 parse_expr.c and parse_node.c. See licenses/postgres-license.md.
+use super::calls::Modifiers;
 use super::*;
 use ast::Operator as Op;
 use turso_pg_parser::translator::analysis::SqlValueFunctionOp::*;
@@ -182,7 +183,35 @@ impl Typer<'_> {
                 when_then_pairs,
                 else_expr,
             } => self.case(base.as_deref(), when_then_pairs, else_expr.as_deref()),
-            Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
+            Expr::FunctionCall {
+                name,
+                distinctness,
+                args,
+                order_by,
+                within_group,
+                filter_over,
+                ..
+            } => {
+                let mods = Modifiers {
+                    tail: Some(filter_over),
+                    distinct: distinctness.is_some(),
+                    order: order_by,
+                    within: within_group,
+                    ..Default::default()
+                };
+                self.call(name.as_str(), args, mods)
+            }
+            Expr::FunctionCallStar {
+                name, filter_over, ..
+            } => self.call(
+                name.as_str(),
+                &[],
+                Modifiers {
+                    tail: Some(filter_over),
+                    star: true,
+                    ..Default::default()
+                },
+            ),
             Expr::Array { elements } => self.array(elements, None),
             Expr::Subscript { base, index } => {
                 self.subscript(self.typed(base)?, std::slice::from_ref(index), false, 1)
@@ -200,6 +229,30 @@ impl Typer<'_> {
                 self.construct("between", 16, vec![left, self.boolean(right)?])
             }
             Expr::InList { lhs, not, rhs } => self.in_list(self.typed(lhs)?, self.list(rhs)?, *not),
+            Expr::Like {
+                lhs,
+                rhs,
+                not,
+                op,
+                escape,
+            } => {
+                let mut right = self.typed(rhs)?;
+                if let Some(e) = escape {
+                    right = self.function_call(
+                        &["pg_catalog".into(), "like_escape".into()],
+                        vec![right, self.typed(e)?],
+                        Modifiers::default(),
+                    )?
+                }
+                let name = match (op, not) {
+                    (ast::LikeOperator::Like, true) => "!~~",
+                    (ast::LikeOperator::Like, false) => "~~",
+                    (ast::LikeOperator::Regexp, true) => "!~",
+                    (ast::LikeOperator::Regexp, false) => "~",
+                    _ => return Err(Unsupported::Node("like").into()),
+                };
+                self.op(name, self.typed(lhs)?, right)
+            }
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }
@@ -231,8 +284,36 @@ impl Typer<'_> {
         items.iter().map(|e| self.typed(e)).collect()
     }
 
-    fn call(&self, name: &str, args: &[Box<Expr>]) -> Result<TypedExpr> {
+    fn call(&self, name: &str, args: &[Box<Expr>], mut mods: Modifiers<'_>) -> Result<TypedExpr> {
         match Syntax::lookup(self.syntax, name) {
+            Some(Syntax::Function {
+                name,
+                variadic,
+                location,
+            }) => {
+                mods.variadic = *variadic;
+                let mut values = vec![];
+                for e in args {
+                    if let Expr::FunctionCall { name, args, .. } = e.as_ref() {
+                        if let Some(Syntax::NamedArgument(label)) =
+                            Syntax::lookup(self.syntax, name.as_str())
+                        {
+                            if mods.named.contains(label) {
+                                return Err(reject("42601", "repeated named argument"));
+                            }
+                            mods.named.push(label.clone());
+                            values.push(self.typed(&args[0])?);
+                            continue;
+                        }
+                    }
+                    if !mods.named.is_empty() {
+                        return Err(reject("42601", "positional argument follows named"));
+                    }
+                    values.push(self.typed(e)?);
+                }
+                let resolved = self.function_call(name, values, mods)?;
+                Ok(self.record(*location, resolved))
+            }
             Some(Syntax::Literal(location)) => Ok(self.record(*location, self.typed(&args[0])?)),
             Some(Syntax::Cast(location, name)) => {
                 let value = self.cast(&args[0], name)?;
@@ -268,6 +349,14 @@ impl Typer<'_> {
                     .construct("SQL value", oid, vec![])?
                     .with_modifier((*precision).min(6)))
             }
+            Some(
+                Syntax::RecursiveCte(_) | Syntax::TableFunction { .. } | Syntax::TableSample { .. },
+            ) => {
+                unreachable!("table syntax in expression")
+            }
+            Some(Syntax::Sort(_)) => unreachable!("sort syntax is handled at the ordering clause"),
+            Some(Syntax::NamedArgument(_)) => self.typed(&args[0]),
+            Some(_) => Err(Unsupported::Call.into()),
             None => match name {
                 "COALESCE" | "__pg_least" | "__pg_greatest" => {
                     let items = self.list(args)?;
@@ -308,9 +397,12 @@ impl Typer<'_> {
                     }
                     Ok(result)
                 }
-                _ => Err(Unsupported::Call.into()),
+                _ => self.function_call(
+                    &name.split('.').map(String::from).collect::<Vec<_>>(),
+                    self.list(args)?,
+                    mods,
+                ),
             },
-            _ => Err(Unsupported::Call.into()),
         }
     }
     fn case(
