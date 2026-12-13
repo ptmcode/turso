@@ -3301,17 +3301,19 @@ pub(crate) fn custom_type_name(conn: &Connection, oid: i64) -> Option<String> {
 }
 
 pub(crate) fn custom_type(schema: &Schema, oid: i64) -> Option<(&TypeDef, bool)> {
-    let (element_oid, suffix) = if (60000..70000).contains(&oid) {
-        (oid - 10000, "[]")
-    } else {
-        (oid, "")
-    };
-    let ty = schema.type_registry().values().find(|ty| {
-        !ty.is_builtin
-            && user_type_oid(ty.stored_name()) == element_oid
-            && (suffix.is_empty() || ty.enum_values().is_some())
-    })?;
-    Some((ty.as_ref(), !suffix.is_empty()))
+    let mut matches = schema.type_registry().user_types().filter_map(|(_, ty)| {
+        let element = user_type_oid(ty.stored_name());
+        if oid == element {
+            Some((ty.as_ref(), false))
+        } else if oid == enum_array_type_oid(element) && ty.enum_values().is_some() {
+            Some((ty.as_ref(), true))
+        } else {
+            None
+        }
+    });
+    let found = matches.next()?;
+    // The catalog assigns hashed OIDs. A collision cannot identify a type.
+    matches.next().is_none().then_some(found)
 }
 
 /// Whether the search path reaches `type_def` before any other type of its name.
@@ -6599,6 +6601,36 @@ mod tests {
             .unwrap();
         conn.set_search_path(Some(vec!["public".to_string()]));
         conn
+    }
+
+    #[test]
+    fn a_colliding_enum_oid_identifies_neither_enum() {
+        let (_io, db) = crate::open_database(
+            ":memory:",
+            None,
+            crate::OpenFlags::default(),
+            crate::DatabaseOpts::new(),
+        )
+        .unwrap();
+        let conn = crate::Connection::connect(&db).unwrap();
+        // These names hash to the same OID. Empty enums need no pg_enum rows.
+        let ids = |schema: &Schema| {
+            schema
+                .type_registry()
+                .user_types()
+                .map(|(_, ty)| user_type_oid(ty.stored_name()))
+                .collect::<Vec<_>>()
+        };
+        conn.execute("CREATE TYPE aaaa AS ENUM ()").unwrap();
+        let schema = conn.inner().current_schema();
+        let oid = ids(&schema)[0];
+        assert!(custom_type(&schema, oid).is_some());
+        assert!(custom_type(&schema, enum_array_type_oid(oid)).is_some());
+        conn.execute("CREATE TYPE akms AS ENUM ()").unwrap();
+        let schema = conn.inner().current_schema();
+        assert_eq!(ids(&schema), [oid, oid]);
+        assert!(custom_type(&schema, oid).is_none());
+        assert!(custom_type(&schema, enum_array_type_oid(oid)).is_none());
     }
 
     #[test]
