@@ -3,7 +3,8 @@
 //! are shared between a query and its subqueries.
 use crate::{
     catalog::{Column, Relation},
-    resolve,
+    resolve::{self, catalog::*},
+    Catalog,
 };
 use std::collections::BTreeMap;
 use turso_ast::{self as ast, DialectType, Literal, TypingContext};
@@ -103,4 +104,76 @@ pub struct TypedExpr {
     explicit: bool,
     collation_conflict: bool,
     arity: usize,
+}
+impl Analysis {
+    pub fn validate(&self, c: &dyn Catalog) -> std::result::Result<(), String> {
+        if self.query.names.len() != self.query.targets.len() {
+            return Err("missing result column".into());
+        }
+        if self
+            .parameters
+            .iter()
+            .any(|&oid| i64::from(oid) == UNKNOWNOID || c.pg_type(i64::from(oid)).is_none())
+        {
+            return Err("unresolved parameter type".into());
+        }
+        for e in self
+            .query
+            .targets
+            .iter()
+            .chain(&self.query.clauses)
+            .chain(&self.query.group_keys)
+        {
+            e.validate(c, &self.parameters)?
+        }
+        Ok(())
+    }
+}
+impl TypedExpr {
+    fn validate(&self, c: &dyn Catalog, parameters: &[u32]) -> std::result::Result<(), String> {
+        if c.pg_type(self.oid()).is_none()
+            || self.arity != self.children.len()
+            || self.argument_types.len() > self.arity
+        {
+            return Err(format!("incomplete {:?} node", self.kind));
+        }
+        match self.kind {
+            Kind::Parameter(i) if parameters.get(i as usize - 1) != Some(&self.ty.id.0) => {
+                return Err(format!("parameter ${i}"))
+            }
+            Kind::Operator { function, .. }
+            | Kind::Function { oid: function, .. }
+            | Kind::TableSample { handler: function } => {
+                let row = c
+                    .function(function)
+                    .ok_or_else(|| format!("unknown function {function}"))?;
+                if !is_polymorphic_type(i64::from(row.result)) && row.result != self.ty.id.0 {
+                    return Err(format!("incorrect result of function {function}"));
+                }
+            }
+            Kind::Coerce(resolve::ArgCoercion::Function(oid))
+                if c.function(oid as u32).is_none() =>
+            {
+                return Err(format!("unknown coercion function {oid}"));
+            }
+            Kind::Subquery { ref columns } if columns.len() > self.children.len() => {
+                return Err("missing subquery output".into())
+            }
+            _ => {}
+        }
+        for (index, child) in self.children.iter().enumerate() {
+            if self
+                .argument_types
+                .get(index)
+                .is_some_and(|&ty| ty != child.ty.id.0)
+            {
+                return Err(format!("wrong child {index} of {:?}", self.kind));
+            }
+            child.validate(c, parameters)?;
+        }
+        Ok(())
+    }
+    fn oid(&self) -> i64 {
+        i64::from(self.ty.id.0)
+    }
 }
