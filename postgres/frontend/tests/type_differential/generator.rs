@@ -435,9 +435,9 @@ impl Generator {
                 self.shape_of_any(oid, 2)
             }
             _ => {
-                let mut overload = self.r.pick(&self.overloads.clone()).clone();
+                let mut overload = self.r.pick(&self.overloads).clone();
                 while overload.kind == 'a' && !self.r.one_in(8) {
-                    overload = self.r.pick(&self.overloads.clone()).clone();
+                    overload = self.r.pick(&self.overloads).clone();
                 }
                 self.call(&overload, 2)
                     .unwrap_or_else(|| self.leaf_of_random())
