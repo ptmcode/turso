@@ -177,6 +177,11 @@ impl Typer<'_> {
             Expr::IsNull(e) | Expr::NotNull(e) => {
                 self.construct("null test", 16, vec![self.typed(e)?])
             }
+            Expr::Case {
+                base,
+                when_then_pairs,
+                else_expr,
+            } => self.case(base.as_deref(), when_then_pairs, else_expr.as_deref()),
             Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
             Expr::Array { elements } => self.array(elements, None),
             Expr::Subscript { base, index } => {
@@ -263,8 +268,91 @@ impl Typer<'_> {
                     .construct("SQL value", oid, vec![])?
                     .with_modifier((*precision).min(6)))
             }
+            None => match name {
+                "COALESCE" | "__pg_least" | "__pg_greatest" => {
+                    let items = self.list(args)?;
+                    let context = match name {
+                        "__pg_least" => "LEAST",
+                        "__pg_greatest" => "GREATEST",
+                        _ => "COALESCE",
+                    };
+                    let common = self.common(&items, context)?;
+                    let items = items
+                        .into_iter()
+                        .map(|v| self.convert_common(v, common, context))
+                        .collect::<Result<Vec<_>>>()?;
+                    if name == "COALESCE" && items.iter().any(TypedExpr::has_set) {
+                        return Err(reject("0A000", "set in coalesce"));
+                    }
+                    self.construct(
+                        if name == "COALESCE" {
+                            "coalesce"
+                        } else {
+                            "minmax"
+                        },
+                        common,
+                        items,
+                    )
+                }
+                "NULLIF" => {
+                    let op = self.operator(&["=".into()], self.list(args)?, false)?;
+                    if op.oid() != 16 {
+                        return Err(reject("42804", "NULLIF comparison"));
+                    }
+                    let first = op.children[0].ty;
+                    let coll = op.input_collation;
+                    let mut result = self.construct("nullif", i64::from(first.id.0), vec![op])?;
+                    result.ty = first;
+                    if result.collation != 0 {
+                        result.collation = coll;
+                    }
+                    Ok(result)
+                }
+                _ => Err(Unsupported::Call.into()),
+            },
             _ => Err(Unsupported::Call.into()),
         }
+    }
+    fn case(
+        &self,
+        base: Option<&Expr>,
+        pairs: &[(Box<Expr>, Box<Expr>)],
+        otherwise: Option<&Expr>,
+    ) -> Result<TypedExpr> {
+        let base = base.map(|e| self.output(self.typed(e)?)).transpose()?;
+        let mut conditions = vec![];
+        let mut results = vec![];
+        for (when, then) in pairs {
+            let mut w = self.typed(when)?;
+            if let Some(x) = &base {
+                let mut test = self.node(Kind::CaseTest, x.oid(), vec![])?;
+                test.ty = x.ty;
+                test.collation = x.collation;
+                w = self.op("=", test, w)?
+            }
+            conditions.push(self.boolean(w)?);
+            results.push(self.typed(then)?);
+        }
+        // ELSE is the first input for select_common_type.
+        results.insert(
+            0,
+            match otherwise {
+                Some(e) => self.typed(e)?,
+                None => self.constant(&Literal::Null)?,
+            },
+        );
+        let oid = self.common(&results, "CASE")?;
+        let values = self.convert_list(results, ty(oid), Coercion::Implicit)?;
+        conditions.extend(base);
+        let mut e = self.construct("case", oid, values)?;
+        if e.has_set() || conditions.iter().any(TypedExpr::has_set) {
+            return Err(reject("0A000", "set in CASE"));
+        }
+        e.argument_types
+            .extend(conditions.iter().map(|c| c.ty.id.0));
+        e.children.append(&mut conditions);
+        e.arity = e.children.len();
+        Ok(e)
     }
     pub(super) fn array_input(
         &self,
