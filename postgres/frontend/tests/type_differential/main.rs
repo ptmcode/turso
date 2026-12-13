@@ -179,6 +179,44 @@ fn executed_argument_types() {
     assert_eq!(failed, 0);
 }
 
+#[test]
+#[ignore = "requires PG_DSN"]
+fn inferred_parameters() {
+    let pg = LivePg::connect_from_env().expect("PG_DSN must name PostgreSQL 18");
+    let conn = create_fixture(&pg);
+    let (seed, queries) = expressions::parameterized();
+    let mut failed = 0;
+    let mut rejected = 0;
+    for (index, sql) in queries.iter().enumerate() {
+        let expected = pg.describe(sql).map_err(|e| e.sqlstate);
+        let actual = conn
+            .prepare(sql)
+            .map(|stmt| {
+                let out = (0..stmt.num_columns())
+                    .map(|i| {
+                        stmt.result_type(i)
+                            .unwrap_or_else(|| panic!("missing type for column {i}: {sql}"))
+                            .id
+                            .0
+                    })
+                    .collect();
+                (out, stmt.parameter_types().to_vec())
+            })
+            .map_err(|e| e.sqlstate.to_owned());
+        if actual != expected {
+            failed += 1;
+            println!("seed={seed} #{index} expected={expected:?} actual={actual:?} | {sql}");
+        } else if actual.is_err() {
+            rejected += 1;
+        }
+    }
+    println!(
+        "parameters seed={seed} cases={} rejected={rejected} failed={failed}",
+        queries.len()
+    );
+    assert_eq!(failed, 0);
+}
+
 fn create_fixture(pg: &LivePg) -> Connection {
     let (_io, db) =
         turso_pg::open_database(":memory:", None, OpenFlags::default(), DatabaseOpts::new())
