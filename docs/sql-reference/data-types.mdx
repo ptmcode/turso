@@ -150,7 +150,8 @@ The PostgreSQL frontend reports SQLSTATE `0A000` (feature not supported) for XML
 
 The PostgreSQL frontend resolves the result and parameter types when it prepares a query.
 For example, in <code>SELECT $1 + 1</code>, PostgreSQL infers <code>integer</code>
-for both the parameter and the result.
+for both the parameter and the result. A client can also supply a parameter type
+when it parses the statement. The wire protocol uses these types for Describe.
 
 The frontend checks the query against the PostgreSQL catalog before execution.
 For example, a call to the SQLite function `zeroblob` fails with SQLSTATE

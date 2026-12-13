@@ -470,7 +470,7 @@ impl ExtendedQueryHandler for TursoPgHandler {
             return Ok(Response::EmptyQuery);
         }
 
-        let mut stmt = conn.prepare(query).map_err(pg_error)?;
+        let mut stmt = prepare_extended(conn, &portal.statement)?;
 
         // Bind parameters from the portal
         bind_portal_parameters(&mut stmt, portal)?;
@@ -497,15 +497,13 @@ impl ExtendedQueryHandler for TursoPgHandler {
         if has_no_statements(&target.statement)? {
             return Ok(DescribeStatementResponse::new(vec![], vec![]));
         }
-        let stmt = conn.prepare(&target.statement).map_err(pg_error)?;
-
-        // FIXME(pg-catalog): This describes a parameter with no declared type as text, where PostgreSQL gives the type its context requires. A typed expression tree replaces this.
-        let param_types: Vec<Type> = target
-            .parameter_types
+        let stmt = prepare_extended(conn, target)?;
+        let param_types = stmt
+            .parameter_types()
             .iter()
-            .map(|t| t.clone().unwrap_or(Type::TEXT))
-            .collect();
-
+            .copied()
+            .map(wire_type)
+            .collect::<PgWireResult<Vec<_>>>()?;
         let fields = describe_fields(&stmt, &Format::UnifiedText)?;
         Ok(DescribeStatementResponse::new(param_types, fields))
     }
@@ -522,9 +520,7 @@ impl ExtendedQueryHandler for TursoPgHandler {
         if has_no_statements(&portal.statement.statement)? {
             return Ok(DescribePortalResponse::new(vec![]));
         }
-        let stmt = conn
-            .prepare(&portal.statement.statement)
-            .map_err(pg_error)?;
+        let stmt = prepare_extended(conn, &portal.statement)?;
 
         let fields = describe_fields(&stmt, &portal.result_column_format)?;
         Ok(DescribePortalResponse::new(fields))
@@ -625,6 +621,19 @@ fn has_no_statements(sql: &str) -> PgWireResult<bool> {
     let statements = turso_pg_parser::split_statements(sql)
         .map_err(|error| pg_error(sql_parse_error(error).into()))?;
     Ok(statements.is_empty())
+}
+
+fn prepare_extended(
+    conn: &PgConnection,
+    target: &StoredStatement<String>,
+) -> PgWireResult<turso_pg::Statement> {
+    let oids = target
+        .parameter_types
+        .iter()
+        .map(|ty| ty.as_ref().map_or(0, Type::oid))
+        .collect::<Vec<_>>();
+    conn.prepare_with_types(&target.statement, &oids)
+        .map_err(pg_error)
 }
 
 /// The fields of an ordinary result set, or none for commands and COPY.
@@ -2594,6 +2603,47 @@ mod tests {
                 SQLSTATE_INVALID_TEXT_REPRESENTATION,
                 "{text:?}"
             );
+        }
+    }
+
+    #[test]
+    fn describe_uses_analyzed_types() {
+        let (mut client, _conn) = copy_test_client();
+        for (sql, declared, inferred, result) in [
+            ("SELECT $1 + 1", &[][..], &[23u32][..], 23),
+            ("SELECT $1 + 1", &[0u32], &[23], 23),
+            ("SELECT $1 + 1", &[20], &[20], 20),
+            ("SELECT NULL + 1", &[], &[], 23),
+            ("SELECT $2::int, $1::text", &[], &[25, 23], 23),
+        ] {
+            let mut parse = vec![0];
+            parse.extend_from_slice(sql.as_bytes());
+            parse.push(0);
+            parse.extend_from_slice(&(declared.len() as u16).to_be_bytes());
+            for oid in declared {
+                parse.extend_from_slice(&oid.to_be_bytes());
+            }
+            client.write_message(b'P', &parse).unwrap();
+            client.write_message(b'D', b"S\0").unwrap();
+            client.write_message(b'S', b"").unwrap();
+            assert!(matches!(
+                client.read_event().unwrap(),
+                BackendEvent::Other(b'1')
+            ));
+            let mut expected = (inferred.len() as u16).to_be_bytes().to_vec();
+            for oid in inferred {
+                expected.extend_from_slice(&oid.to_be_bytes());
+            }
+            assert_eq!(client.read_message().unwrap(), (b't', expected), "{sql}");
+            let event = client.read_event().unwrap();
+            assert!(
+                matches!(&event, BackendEvent::RowDescription(c) if c[0].type_oid == result),
+                "{sql}: {event:?}"
+            );
+            assert!(matches!(
+                client.read_event().unwrap(),
+                BackendEvent::ReadyForQuery(_)
+            ));
         }
     }
 
