@@ -259,7 +259,7 @@ fn binary_type(
         // json.c registers it with JSON_JSON, "Result is always JSON").
         Operator::ArrowRight => ExprType::Builtin(BuiltinType::Text),
         // `->>` gives the SQL value it extracts, whose kind varies.
-        Operator::ArrowRightShift => typer.affinity_type(expr),
+        Operator::ArrowRightShift => ExprType::NotKnownYet,
     }
 }
 
