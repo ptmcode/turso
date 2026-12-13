@@ -237,10 +237,7 @@ pub fn analyze(
     let params = RefCell::new(BTreeMap::new());
     let bindings = RefCell::default();
     let typer = Typer::new(catalog, inputs, &parsed.syntax, &params, &bindings);
-    let ast::Stmt::Select(select) = &parsed.stmt else {
-        return Err(Unsupported::Node("statement").into());
-    };
-    let query = typer.query(select, true)?;
+    let query = typer.statement(&parsed.stmt)?;
     // check_variable_parameters runs before PREPARE checks for gaps.
     if query
         .targets

@@ -2,6 +2,8 @@
 // See licenses/postgres-license.md.
 use super::*;
 
+mod assignments;
+
 #[derive(Clone, Default)]
 pub(super) struct Scope {
     pub(super) tables: Vec<Relation>,
