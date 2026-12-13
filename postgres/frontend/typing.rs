@@ -668,19 +668,8 @@ fn common_scalar_type(a: ExprType, b: ExprType, schema: &Schema) -> ExprType {
 /// gives a decimal, as `-0.5` is one.
 fn negated_type(ty: ExprType) -> ExprType {
     match ty {
-        ExprType::Builtin(BuiltinType::Decimal) => ty,
-        ExprType::Builtin(_)
-        | ExprType::Custom { .. }
-        | ExprType::Array { .. }
-        | ExprType::Untyped
-        | ExprType::Null
-        | ExprType::Unknown
-        | ExprType::NotKnownYet
-        | ExprType::RowValue
-        | ExprType::Record { .. } => arithmetic_type(
-            &ExprType::Builtin(BuiltinType::Integer),
-            &sqlite_operand_type(ty),
-        ),
+        ExprType::Builtin(BuiltinType::Decimal) | ExprType::Custom { .. } => ty,
+        _ => ExprType::NotKnownYet,
     }
 }
 
