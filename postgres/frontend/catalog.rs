@@ -3286,16 +3286,8 @@ pub(crate) fn pg_type_name(oid: i64) -> Option<&'static str> {
 /// pg_type row has.
 pub(crate) fn custom_type_name(conn: &Connection, oid: i64) -> Option<String> {
     let schema = conn.current_schema();
-    let (element_oid, suffix) = if (60000..70000).contains(&oid) {
-        (oid - 10000, "[]")
-    } else {
-        (oid, "")
-    };
-    let ty = schema.type_registry().values().find(|ty| {
-        !ty.is_builtin
-            && user_type_oid(ty.stored_name()) == element_oid
-            && (suffix.is_empty() || ty.enum_values().is_some())
-    })?;
+    let (ty, array) = custom_type(&schema, oid)?;
+    let suffix = if array { "[]" } else { "" };
     let name = quote_identifier(ty.display_name());
     Some(if type_is_visible(conn, ty) {
         format!("{name}{suffix}")
@@ -3306,6 +3298,20 @@ pub(crate) fn custom_type_name(conn: &Connection, oid: i64) -> Option<String> {
             quote_identifier(schema_name_of(&schema, namespace))
         )
     })
+}
+
+pub(crate) fn custom_type(schema: &Schema, oid: i64) -> Option<(&TypeDef, bool)> {
+    let (element_oid, suffix) = if (60000..70000).contains(&oid) {
+        (oid - 10000, "[]")
+    } else {
+        (oid, "")
+    };
+    let ty = schema.type_registry().values().find(|ty| {
+        !ty.is_builtin
+            && user_type_oid(ty.stored_name()) == element_oid
+            && (suffix.is_empty() || ty.enum_values().is_some())
+    })?;
+    Some((ty.as_ref(), !suffix.is_empty()))
 }
 
 /// Whether the search path reaches `type_def` before any other type of its name.
