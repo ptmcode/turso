@@ -6957,9 +6957,13 @@ impl PostgreSQLTranslator {
                 "a non-binary COLLATE in CREATE DOMAIN",
             ));
         }
-        let base_type = match map_pg_type(&pg_type, &[]) {
-            Some(mapping) => mapping.type_name,
-            None => pg_type, // custom type or domain — pass through
+        let base_type = if self.analysis.is_some() {
+            analysis::written_type(type_name_node)?.name
+        } else {
+            match map_pg_type(&pg_type, &[]) {
+                Some(mapping) => mapping.type_name,
+                None => pg_type,
+            }
         };
 
         // Process constraints

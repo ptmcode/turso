@@ -44,6 +44,34 @@ impl Typer<'_> {
                 }
                 return Ok(q);
             }
+            Stmt::CreateDomain {
+                base_type,
+                default,
+                constraints,
+                ..
+            } => {
+                let ty = level.named_type(&ast::Type {
+                    name: base_type.clone(),
+                    size: None,
+                    array_dimensions: 0,
+                })?;
+                let value = Column {
+                    name: "value".into(),
+                    ty,
+                    collation: level.type_row(i64::from(ty.id.0))?.collation,
+                };
+                if let Some(e) = default {
+                    q.clauses.push(level.assigned(e, &value)?);
+                }
+                level.bind(Relation {
+                    columns: vec![value],
+                    ..Default::default()
+                })?;
+                for constraint in constraints {
+                    q.clauses.push(level.predicate(&constraint.check)?);
+                }
+                return Ok(q);
+            }
             _ => return Err(Unsupported::Node("statement").into()),
         };
         // A generated column or CHECK may name a later column.
