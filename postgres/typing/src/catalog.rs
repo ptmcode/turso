@@ -14,6 +14,7 @@ pub trait Catalog: resolve::Catalog {
     fn operators(&self, name: &str) -> Vec<OperatorCandidate>;
     /// Bit n is set for each btree strategy n of the operator.
     fn strategies(&self, operator: u32) -> u8;
+    fn default_opclass_types(&self, method: &str) -> Vec<i64>;
     fn negator(&self, operator: u32) -> u32;
     /// The oid of the type that the written type name `name` stands for.
     fn type_oid(&self, name: &str) -> Option<u32>;
