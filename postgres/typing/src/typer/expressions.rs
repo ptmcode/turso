@@ -61,6 +61,33 @@ impl Typer<'_> {
                 expr,
                 type_name: Some(t),
             } => self.cast(expr, t),
+            Expr::Collate(e, n) => {
+                let input = self.typed(e)?;
+                if input.oid() != UNKNOWNOID && self.type_row(input.oid())?.collation == 0 {
+                    return Err(reject(
+                        "42804",
+                        format!(
+                            "collations are not supported by type {}",
+                            self.catalog.format_type_name(input.oid())
+                        ),
+                    ));
+                }
+                let (ns, name) = if let Some((ns, name)) = n.as_str().split_once('\0') {
+                    (Some(self.namespace(ns)?), name)
+                } else {
+                    (None, n.as_str())
+                };
+                let coll = self
+                    .catalog
+                    .collation(ns, name)
+                    .ok_or_else(|| reject("42704", "collation lookup"))?;
+                let modifier = input.ty.modifier;
+                let mut result = self.node(Kind::Collate, input.oid(), vec![input])?;
+                result.ty.modifier = modifier;
+                result.explicit = true;
+                result.collation = coll;
+                Ok(result)
+            }
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }
