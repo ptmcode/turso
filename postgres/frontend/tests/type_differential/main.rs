@@ -54,35 +54,17 @@ fn result_column_types_agree_with_postgres() {
         let case = generator.begin_case(true);
         let expression = generator.expression();
         let select = format!("SELECT {expression} AS c{} LIMIT 1", case.from);
-        let expected = skip_where_the_parser_differs(&select, ask_postgres(&pg, &select));
-        run.compare(&expression, expected, ask_tursopg(&tursopg, &pg, &select));
+        let expected = match pg.describe(&select) {
+            Ok((columns, _)) => Expected::Value(columns[0]),
+            Err(error) => Expected::Error(error),
+        };
+        let expected = skip_where_the_parser_differs(&select, expected);
+        run.compare(&select, expected, ask_tursopg(&tursopg, &select));
     }
     run.finish();
 }
 
-/// The type of the result column of `select` in PostgreSQL, as its oid and
-/// name. The statement is prepared, not run, so the type is the one that a
-/// client sees.
-fn ask_postgres(pg: &LivePg, select: &str) -> Expected {
-    if let Err(error) = pg.query(&format!("PREPARE type_columns AS {select}")) {
-        return Expected::Error(error);
-    }
-    let rows = pg
-        .query(
-            "SELECT result_types[1]::oid, format_type(result_types[1]::oid, NULL) \
-             FROM pg_prepared_statements WHERE name = 'type_columns'",
-        )
-        .expect("the statement is prepared");
-    pg.query("DEALLOCATE type_columns")
-        .expect("the statement is prepared");
-    let field = |index: usize| rows[0][index].clone().unwrap_or_default();
-    Expected::Value(format!("{} {}", field(0), field(1)))
-}
-
-/// The type of the result column of `select` in tursopg, as its oid and the
-/// name that PostgreSQL gives that oid. A column without a dialect type has
-/// no PostgreSQL type, whatever its type name is.
-fn ask_tursopg(tursopg: &Connection, pg: &LivePg, select: &str) -> Answer {
+fn ask_tursopg(tursopg: &Connection, select: &str) -> Answer {
     let statement = match tursopg.prepare(select) {
         Ok(statement) => statement,
         Err(error) => return Answer::Error(error.to_string()),
@@ -96,9 +78,5 @@ fn ask_tursopg(tursopg: &Connection, pg: &LivePg, select: &str) -> Answer {
         .and_then(|info| info.dialect_type)
         .unwrap_or_else(|| panic!("no PostgreSQL type: {select}"));
     assert_eq!(ty, analyzed, "{select}");
-    let oid = i64::from(ty.id.0);
-    let name = pg
-        .format_type(oid)
-        .expect("PostgreSQL names every pg_type oid");
-    Answer::Type(format!("{oid} {name}"))
+    Answer::Type(ty.id.0)
 }

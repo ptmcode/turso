@@ -6,13 +6,13 @@ use crate::live_pg::ServerError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     /// The PostgreSQL type that tursopg gives the column.
-    Type(String),
+    Type(u32),
     /// The error of the statement.
     Error(String),
 }
 
 pub enum Expected {
-    Value(String),
+    Value(u32),
     Error(ServerError),
     Skip(String),
 }
