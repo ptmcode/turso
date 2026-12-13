@@ -25,6 +25,32 @@ impl Typer<'_> {
                 ..
             } => (with, tbl_name, returning),
             Stmt::Update(update) => (&update.with, &update.tbl_name, &update.returning),
+            Stmt::CreateIndex {
+                tbl_name,
+                columns,
+                where_clause,
+                with_clause,
+                ..
+            } => {
+                let (mut level, _) = self.enter(&None)?;
+                let table = self
+                    .relations
+                    .iter()
+                    .find(|r| r.name == tbl_name.as_str())
+                    .ok_or_else(|| reject("42P01", "index table"))?;
+                level.bind(table.clone())?;
+                let mut q = TypedQuery::default();
+                if let Some(e) = where_clause {
+                    q.clauses.push(level.predicate(e)?)
+                }
+                for c in columns {
+                    q.clauses.push(level.typed(&c.expr)?)
+                }
+                for (_, e) in with_clause {
+                    q.clauses.push(level.typed(e)?)
+                }
+                return Ok(q);
+            }
             _ => return Err(Unsupported::Node("statement").into()),
         };
         let (mut level, clauses) = self.enter(with)?;
