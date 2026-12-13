@@ -922,15 +922,20 @@ fn bind_portal_parameters(
     )?;
     let connection = stmt.connection().clone();
     for (i, (bytes, binary)) in portal.parameters.iter().zip(binary).enumerate() {
-        let declared = portal.statement.parameter_types.get(i);
+        let oid = stmt.parameter_types().get(i).ok_or_else(|| {
+            wire_error(
+                SQLSTATE_PROTOCOL_VIOLATION,
+                format!("no parameter ${}", i + 1),
+            )
+        })?;
+        let pg_type = wire_type(*oid)?;
         let value = match bytes {
             None => Value::Null,
             Some(bytes) => {
-                let pg_type = declared.and_then(|t| t.as_ref()).unwrap_or(&Type::UNKNOWN);
                 if binary {
-                    binary_parameter_value(bytes, pg_type, i + 1, &connection)?
+                    binary_parameter_value(bytes, &pg_type, i + 1, &connection)?
                 } else {
-                    pg_bytes_to_value(bytes, pg_type, Some(&connection))?
+                    pg_bytes_to_value(bytes, &pg_type, Some(&connection))?
                 }
             }
         };
@@ -940,20 +945,12 @@ fn bind_portal_parameters(
         let idx = stmt
             .parameter_index(&pg_param_name)
             .unwrap_or_else(|| NonZero::new(i + 1).expect("parameter index must be non-zero"));
-        // Ignore bind errors: parameter index mismatches or value coercion
-        // failures surface as wire-protocol errors during the subsequent
-        // execute, with a more useful message than a generic Bind failure.
-        let _ = stmt.bind_at(idx, value);
+        stmt.bind_at(idx, value).map_err(pg_error)?;
     }
     Ok(())
 }
 
-/// FIXME(pg-catalog): This refuses a binary parameter of unknown type because Turso cannot work out its type from the query. A typed expression tree replaces this refusal.
-/// Reads parameter `$n` sent in binary format as `pg_type`, the type Parse
-/// declared for it. A type whose binary format is its text is read as in text
-/// format. A parameter whose type Parse left out or left unspecified (OID 0)
-/// has type `unknown` and is refused: PostgreSQL works out its type from the
-/// query, and tursopg cannot.
+/// Decode a binary parameter using the type established during preparation.
 fn binary_parameter_value(
     bytes: &[u8],
     pg_type: &Type,
@@ -979,9 +976,7 @@ fn binary_parameter_value(
     }
 }
 
-/// FIXME(pg-catalog): This hand-codes the input function (typinput in pg_type) of each declared parameter type, and differs from it: it reads numeric as a float. A call to the typinput function of the declared type replaces this.
-/// Convert raw parameter bytes to a turso Value based on the PostgreSQL type.
-/// Assumes text format encoding (UTF-8 string representations).
+/// Decode text input according to the resolved parameter type.
 fn pg_bytes_to_value(
     bytes: &[u8],
     pg_type: &Type,
@@ -997,26 +992,7 @@ fn pg_bytes_to_value(
         return read(connection, text).map_err(|error| pg_error(error.into()));
     }
 
-    match *pg_type {
-        // FIXME(pg-catalog): PostgreSQL resolves an unknown-type parameter from its context, as an operand of an operator or a function or as a target column. A typed expression tree replaces this guess.
-        // UNKNOWN: try to infer type from text content (numeric-looking values
-        // should be bound as numbers so comparisons with COUNT/SUM etc. work)
-        Type::UNKNOWN => {
-            if let Ok(i) = text.parse::<i64>() {
-                Ok(Value::from_i64(i))
-            } else if let Ok(f) = text.parse::<f64>() {
-                Ok(Value::from_f64(f))
-            } else if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("t") {
-                Ok(Value::from_i64(1))
-            } else if text.eq_ignore_ascii_case("false") || text.eq_ignore_ascii_case("f") {
-                Ok(Value::from_i64(0))
-            } else {
-                Ok(Value::from_text(text.to_owned()))
-            }
-        }
-        // TEXT, VARCHAR, and all other types → text
-        _ => Ok(Value::from_text(text.to_owned())),
-    }
+    Ok(Value::from_text(text.to_owned()))
 }
 
 fn encode_value(
@@ -1737,9 +1713,7 @@ mod tests {
                 &b"42"[..],
                 Some(Value::from_text("42")),
             ),
-            // Type OID 0: PostgreSQL reads `SELECT $1::int4` with these bytes
-            // as 42.
-            (vec![None], b"\0\0\0\x2a", None),
+            (vec![None], b"42", Some(Value::from_text("42"))),
             (
                 vec![Some(Type::BYTEA)],
                 b"\\x41",
@@ -1747,14 +1721,22 @@ mod tests {
             ),
             (vec![Some(Type::INT8)], b"\0\0\0\0\0\0\0\x2a", None),
             (vec![Some(Type::TIMESTAMPTZ)], b"\0\0\0\0\0\0\0\0", None),
-            (vec![], b"42", None),
+            (vec![], b"42", Some(Value::from_text("42"))),
         ] {
             let mut portal = Portal::<String>::default();
             portal.statement =
                 Arc::new(StoredStatement::new(String::new(), String::new(), declared));
             portal.parameter_format = Format::UnifiedBinary;
             portal.parameters = vec![Some(bytes.to_vec().into())];
-            let mut stmt = conn.prepare("SELECT $1").unwrap();
+            let mut stmt = prepare_extended(
+                &conn,
+                &StoredStatement::new(
+                    String::new(),
+                    "SELECT $1".to_owned(),
+                    portal.statement.parameter_types.clone(),
+                ),
+            )
+            .unwrap();
             match (bind_portal_parameters(&mut stmt, &portal), expected) {
                 (Ok(()), Some(value)) => assert_eq!(stmt.run_collect_rows().unwrap(), [[value]]),
                 (Err(error), None) => assert_eq!(sqlstate(error), SQLSTATE_FEATURE_NOT_SUPPORTED),
@@ -1763,8 +1745,7 @@ mod tests {
         }
     }
 
-    /// A parameter sent without a type has type unknown, which PostgreSQL
-    /// reads as text input, whatever the text looks like.
+    /// The target type selects the input function for an undeclared parameter.
     #[test]
     fn untyped_parameters_are_text_input_for_time_and_json_types() {
         let conn = memory_connection();
@@ -1800,11 +1781,8 @@ mod tests {
         );
     }
 
-    /// Known gap: PostgreSQL stores the text 'true' of an untyped parameter in
-    /// a jsonb column as the JSON value true. tursopg binds it as a boolean,
-    /// which the column stores as the number 1.
     #[test]
-    fn untyped_parameter_true_in_jsonb_is_a_known_gap() {
+    fn inferred_jsonb_parameter_preserves_true() {
         let conn = memory_connection();
         conn.execute("CREATE TABLE w (j jsonb)").unwrap();
         let mut portal = Portal::<String>::default();
@@ -1819,12 +1797,11 @@ mod tests {
         stmt.run_collect_rows().unwrap();
         let mut stmt = conn.prepare("SELECT j::text FROM w").unwrap();
         let rows = stmt.run_collect_rows().unwrap();
-        assert_eq!(rows, [[Value::from_text("1")]]);
+        assert_eq!(rows, [[Value::from_text("true")]]);
     }
 
     /// PostgreSQL reads the text '20240101' of an untyped parameter compared
-    /// with a date column as the date 2024-01-01, although tursopg binds the
-    /// number-like text as a number.
+    /// with a date column as the date 2024-01-01.
     #[test]
     fn untyped_number_like_parameter_compared_with_date_is_read_as_a_date() {
         let conn = memory_connection();
@@ -1857,8 +1834,8 @@ mod tests {
             ));
             portal.parameters = vec![Some(text.as_bytes().to_vec().into())];
             let mut stmt = conn.prepare(sql).unwrap();
-            bind_portal_parameters(&mut stmt, &portal).unwrap();
-            stmt.run_collect_rows()
+            bind_portal_parameters(&mut stmt, &portal)?;
+            stmt.run_collect_rows().map_err(pg_error)
         };
         let text = |sql: &str, parameter: &str| match run(sql, parameter).unwrap().as_slice() {
             [row] => row[0].to_string(),
@@ -1886,9 +1863,7 @@ mod tests {
     }
 
     /// PostgreSQL reads the text '1' of an untyped parameter on the right of
-    /// jsonb `-` as text, and deletes the string element "1". tursopg binds
-    /// the number-like text as a number, but the choice of the operator casts
-    /// the parameter to text, so `-` deletes the string element "1" too.
+    /// jsonb subtraction as text, and deletes the string element "1".
     #[test]
     fn untyped_number_like_parameter_of_jsonb_minus_deletes_a_key() {
         let conn = memory_connection();
@@ -2607,6 +2582,14 @@ mod tests {
     }
 
     #[test]
+    fn text_parameters_preserve_numeric_and_boolean_spellings() {
+        for text in ["42", "03.140", "true", "f", "hello"] {
+            let value = pg_bytes_to_value(text.as_bytes(), &Type::TEXT, None).unwrap();
+            assert_eq!(value, Value::from_text(text));
+        }
+    }
+
+    #[test]
     fn describe_uses_analyzed_types() {
         let (mut client, _conn) = copy_test_client();
         for (sql, declared, inferred, result) in [
@@ -2645,30 +2628,6 @@ mod tests {
                 BackendEvent::ReadyForQuery(_)
             ));
         }
-    }
-
-    #[test]
-    fn test_unknown_type_inference() {
-        // UNKNOWN type should infer integers from numeric-looking strings
-        let val = pg_bytes_to_value(b"42", &Type::UNKNOWN, None).unwrap();
-        assert!(matches!(
-            val,
-            Value::Numeric(turso_core::Numeric::Integer(42))
-        ));
-
-        // UNKNOWN type should infer floats
-        let val = pg_bytes_to_value(b"3.14", &Type::UNKNOWN, None).unwrap();
-        if let Value::Numeric(turso_core::Numeric::Float(f)) = val {
-            #[allow(clippy::approx_constant)]
-            let expected = 3.14;
-            assert!((f64::from(f) - expected).abs() < 0.001);
-        } else {
-            panic!("Expected Float");
-        }
-
-        // UNKNOWN type should keep text for non-numeric strings
-        let val = pg_bytes_to_value(b"hello", &Type::UNKNOWN, None).unwrap();
-        assert!(matches!(val, Value::Text(_)));
     }
 
     #[test]
