@@ -81,6 +81,10 @@ impl PostgreSQLTranslator {
                     vec![operand(&c.arg)?],
                 )
             }
+            Node::CollateClause(c) => Expr::Collate(
+                Box::new(operand(&c.arg)?),
+                exact_name(extract_key_columns(&c.collname)?.join("\0")),
+            ),
             Node::FuncCall(f) => {
                 let name = self.syntax_name(Syntax::Function {
                     location: f.location,
