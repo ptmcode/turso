@@ -367,6 +367,7 @@ fn analysis_only_syntax_is_not_executable() {
         let conn = connect_with(mode);
         for sql in [
             "SELECT (ROW(1,2)).*",
+            "SELECT 1 FROM t GROUP BY GROUPING SETS ((n),())",
             "SELECT XMLPARSE(DOCUMENT '<root/>')",
             "SELECT '<'::xml",
             "SELECT '<x/>'::pg_catalog.xml",

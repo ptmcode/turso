@@ -8,7 +8,7 @@ use super::{
 };
 use pg_query::protobuf::{self as pg, node::Node};
 
-pub use pg::SqlValueFunctionOp;
+pub use pg::{GroupingSetKind, SqlValueFunctionOp};
 
 #[derive(Debug)]
 pub struct ParsedStatement {
@@ -35,6 +35,7 @@ pub enum Syntax {
     Row,
     Field(String),
     ExpandRow,
+    GroupingSet(GroupingSetKind),
     Subscripts {
         slice: bool,
         dimensions: usize,
@@ -242,6 +243,23 @@ impl PostgreSQLTranslator {
             }
             _ => return Ok(None),
         }))
+    }
+
+    pub(super) fn grouping_expr(&self, node: &pg::Node) -> Result<ast::Expr, ParseError> {
+        let (kind, items) = match node.node.as_ref() {
+            Some(Node::GroupingSet(g)) => (g.kind(), &g.content),
+            // flatten_grouping_sets treats (x,y) as two keys but ROW(x,y)
+            // as one composite expression.
+            Some(Node::RowExpr(r)) if r.row_format() == pg::CoercionForm::CoerceImplicitCast => {
+                (GroupingSetKind::GroupingSetSimple, &r.args)
+            }
+            _ => return self.translate_expr(node),
+        };
+        let args = items
+            .iter()
+            .map(|n| self.grouping_expr(n))
+            .collect::<Result<_, _>>()?;
+        Ok(self.syntax_expr(Syntax::GroupingSet(kind), args))
     }
 
     pub(super) fn syntax_expr(&self, syntax: Syntax, args: Vec<ast::Expr>) -> ast::Expr {

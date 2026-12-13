@@ -5992,7 +5992,13 @@ impl PostgreSQLTranslator {
 
         let exprs: Vec<Box<ast::Expr>> = group_clause
             .iter()
-            .map(|node| Ok(Box::new(self.translate_expr(node)?)))
+            .map(|node| {
+                if self.analysis.is_some() {
+                    self.grouping_expr(node).map(Box::new)
+                } else {
+                    self.translate_expr(node).map(Box::new)
+                }
+            })
             .collect::<Result<Vec<_>, ParseError>>()?;
 
         let having = if let Some(having_node) = having_clause {
