@@ -411,3 +411,46 @@ fn prepared_expression_types() {
         assert_eq!(ty.map(|t| t.id.0), Some(oid), "{sql}");
     }
 }
+
+#[test]
+fn catalog_star_matches_named_columns() {
+    let conn = connect();
+    for table in [
+        "pg_class",
+        "pg_type",
+        "pg_proc",
+        "pg_attribute",
+        "pg_namespace",
+        "pg_constraint",
+    ] {
+        let stmt = conn
+            .prepare(format!("SELECT * FROM pg_catalog.{table}"))
+            .unwrap();
+        assert_eq!(stmt.result_type(stmt.num_columns()), None, "{table}");
+        for index in 0..stmt.num_columns() {
+            let name = stmt.get_column_name(index);
+            let by_name = conn
+                .prepare(format!("SELECT \"{name}\" FROM pg_catalog.{table}"))
+                .unwrap();
+            assert_eq!(
+                stmt.result_type(index).unwrap(),
+                by_name.result_type(0).unwrap(),
+                "{table}.{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inferred_array_parameters_keep_their_dimensions() {
+    let conn = connect();
+    conn.execute("CREATE TABLE arrays(a int[])").unwrap();
+    for (expression, expected) in [("coalesce($1, a)", 1007), ("$1 = a", 16)] {
+        let stmt = conn
+            .prepare(format!("SELECT {expression}, $1 FROM arrays"))
+            .unwrap();
+        assert_eq!(stmt.parameter_types(), &[1007]);
+        assert_eq!(stmt.result_type(0).unwrap().id.0, expected);
+        assert_eq!(stmt.result_type(1).unwrap().id.0, 1007);
+    }
+}
