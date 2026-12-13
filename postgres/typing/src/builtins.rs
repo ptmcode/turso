@@ -16,6 +16,24 @@ use crate::Coercion;
 pub struct Builtins;
 
 impl Catalog for Builtins {
+    fn search_path(&self) -> &[i64] {
+        &[crate::resolve::catalog::PG_CATALOG_NAMESPACE]
+    }
+    fn namespace(&self, name: &str) -> Option<i64> {
+        PG_NAMESPACE
+            .iter()
+            .find(|n| n.nspname == name)
+            .map(|n| i64::from(n.oid))
+    }
+    fn database(&self) -> Option<&str> {
+        None
+    }
+    fn qualified_type(&self, namespace: i64, name: &str) -> Option<u32> {
+        PG_TYPE
+            .iter()
+            .find(|t| t.typisdefined && t.typname == name && i64::from(t.typnamespace) == namespace)
+            .map(|t| t.oid)
+    }
     fn type_oid(&self, name: &str) -> Option<u32> {
         PG_TYPE
             .iter()
