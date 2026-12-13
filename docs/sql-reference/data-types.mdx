@@ -145,3 +145,14 @@ statements. It does not change how Turso stores values on disk.
 ## PostgreSQL XML type
 
 The PostgreSQL frontend reports SQLSTATE `0A000` (feature not supported) for XML types, XML expressions, and built-in XML functions. For example, both `SELECT XMLPARSE(DOCUMENT '<x/>')` and `SELECT '<'::xml` return this error.
+
+## PostgreSQL prepared statements
+
+The PostgreSQL frontend resolves the result and parameter types when it prepares a query.
+For example, in <code>SELECT $1 + 1</code>, PostgreSQL infers <code>integer</code>
+for both the parameter and the result.
+
+The frontend checks the query against the PostgreSQL catalog before execution.
+For example, a call to the SQLite function `zeroblob` fails with SQLSTATE
+`42883` (undefined function). The frontend reports an error if it cannot
+establish the PostgreSQL type of a result.

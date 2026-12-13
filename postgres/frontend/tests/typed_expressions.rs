@@ -383,3 +383,31 @@ fn analysis_only_syntax_is_not_executable() {
         }
     }
 }
+
+#[test]
+fn prepared_expression_types() {
+    let conn = connect();
+    for (sql, oid) in [
+        ("SELECT $1 + 1", 23),
+        ("SELECT NULL + 1", 23),
+        ("SELECT NULL", 25),
+        ("SELECT 1.25", 1700),
+        ("SELECT ARRAY[1, 2]", 1007),
+        ("SELECT CASE WHEN true THEN n ELSE 1::bigint END FROM t", 20),
+        ("SELECT (SELECT n FROM t LIMIT 1) + 1", 23),
+    ] {
+        let stmt = conn
+            .prepare(sql)
+            .unwrap_or_else(|err| panic!("{sql}: {err}"));
+        assert_eq!(
+            stmt.parameter_types(),
+            if sql.contains("$1") { &[23][..] } else { &[] },
+            "{sql}"
+        );
+        let ty = stmt
+            .get_column_type_info(0)
+            .unwrap()
+            .and_then(|info| info.dialect_type);
+        assert_eq!(ty.map(|t| t.id.0), Some(oid), "{sql}");
+    }
+}

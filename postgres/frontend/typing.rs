@@ -1,4 +1,4 @@
-//! The type of an expression, by the rules of SQLite.
+//! Storage types for the execution planner. The prepared statement carries the PostgreSQL types.
 
 use crate::resolve::{resolve_call_result, ArgType, CallResult, PgCatalog};
 use turso_core::ast;
@@ -30,7 +30,7 @@ pub fn type_of(expr: &ast::Expr, typer: &ExprTyper) -> ExprType {
                 },
                 None => typer
                     .register_column_type(expr)
-                    .unwrap_or_else(|| typer.affinity_type(expr)),
+                    .unwrap_or(ExprType::NotKnownYet),
             }
         }
         ast::Expr::Cast {

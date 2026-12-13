@@ -2589,17 +2589,12 @@ expect @tursopg error {
     frame ending offset must be a non-negative number
 }
 
-@compat-gap "syntax:window-range-offset"
 test window-range-offset-over-date-is-an-error {
     CREATE TABLE range_dates(d date);
     SELECT count(*) OVER (ORDER BY d RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM range_dates;
 }
 @sqlstate 0A000
 expect error {
-    RANGE with offset PRECEDING/FOLLOWING is not supported for column type date
-}
-@sqlstate 42601
-expect @tursopg error {
     RANGE with offset PRECEDING/FOLLOWING is not supported for column type date
 }
 

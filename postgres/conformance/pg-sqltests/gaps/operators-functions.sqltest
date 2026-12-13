@@ -1199,15 +1199,11 @@ expect error {
 }
 
 # Unquoted C folds to c, and PostgreSQL has no collation named "c".
-@compat-gap "syntax:collate"
 test unquoted-collate-c-does-not-exist {
     SELECT 'a' COLLATE C;
 }
 @sqlstate 42704
 expect error {}
-expect @tursopg {
-    a
-}
 
 # The default collation of the database is en_US.utf8 in PostgreSQL 18;
 # tursopg compares text bytewise, so uppercase sorts before lowercase.
@@ -1263,22 +1259,14 @@ expect {
 @sqlstate 42883
 expect @tursopg error {}
 
-@compat-gap "function:mode"
 test mode-of-an-untyped-literal {
     SELECT mode() WITHIN GROUP (ORDER BY 'a');
 }
 @sqlstate 42804
 expect error {}
-expect @tursopg {
-    a
-}
 
-@compat-gap "function:mode"
 test mode-of-a-null-literal {
     SELECT mode() WITHIN GROUP (ORDER BY NULL) IS NULL;
 }
 @sqlstate 42804
 expect error {}
-expect @tursopg {
-    t
-}

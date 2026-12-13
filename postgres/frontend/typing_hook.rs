@@ -131,6 +131,35 @@ pub(crate) fn statement_types(
     })
 }
 
+impl StatementTypes {
+    pub fn parameter_names(&self, conn: &Connection) -> Result<Vec<ast::Type>> {
+        self.parameters
+            .iter()
+            .copied()
+            .map(|oid| Self::type_name(conn, oid))
+            .collect()
+    }
+
+    fn type_name(conn: &Connection, oid: u32) -> Result<ast::Type> {
+        let oid = i64::from(oid);
+        let element = crate::pg_type::built_in_array_element(oid);
+        let (name, array) = if let Some(ty) = element.or_else(|| crate::pg_type::built_in_type(oid))
+        {
+            (ty.name.to_owned(), element.is_some())
+        } else {
+            let schema = conn.current_schema();
+            let (ty, array) = crate::catalog::custom_type(&schema, oid)
+                .ok_or_else(|| crate::error::not_supported(format!("type {oid}")))?;
+            (ty.stored_name().to_owned(), array)
+        };
+        Ok(ast::Type {
+            name,
+            size: None,
+            array_dimensions: u32::from(array),
+        })
+    }
+}
+
 struct SessionCatalog<'a> {
     conn: &'a Arc<Connection>,
     path: Vec<i64>,
