@@ -601,9 +601,9 @@ fn common_scalar_type(a: ExprType, b: ExprType, schema: &Schema) -> ExprType {
         (ExprType::Builtin(Decimal), ExprType::Builtin(Integer))
         | (ExprType::Builtin(Integer), ExprType::Builtin(Decimal)) => ExprType::Builtin(Decimal),
         (
-            a @ ExprType::Builtin(Integer | Real | Decimal | Numeric),
-            b @ ExprType::Builtin(Integer | Real | Decimal | Numeric),
-        ) => arithmetic_type(&sqlite_operand_type(a), &sqlite_operand_type(b)),
+            ExprType::Builtin(Integer | Real | Decimal | Numeric),
+            ExprType::Builtin(Integer | Real | Decimal | Numeric),
+        ) => ExprType::NotKnownYet,
         (
             ExprType::Custom {
                 type_def,
