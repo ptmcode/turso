@@ -251,7 +251,7 @@ fn binary_type(
             {
                 return rhs;
             }
-            ExprType::Builtin(BuiltinType::Text)
+            registered(typer, "text")
         }
         // `->` gives the JSON text of what it extracts, or NULL (SQLite's
         // json.c registers it with JSON_JSON, "Result is always JSON").
