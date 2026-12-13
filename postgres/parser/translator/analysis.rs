@@ -30,6 +30,7 @@ pub enum Syntax {
     Cast(i32, ast::Type),
     Literal(i32),
     ScalarArray(Vec<String>),
+    ArrayQuery,
     BooleanTest(pg::BoolTestType),
     SqlValue(pg::SqlValueFunctionOp, i32),
     NamedArgument(String),
@@ -62,6 +63,7 @@ impl PostgreSQLTranslator {
         use ast::{Expr, Literal};
         use pg::a_const::Val;
         use pg::AExprKind::*;
+        use pg::SubLinkType::*;
         let expr = |n: &pg::Node| self.translate_expr(n);
         let list = |ns: &[pg::Node]| ns.iter().map(expr).collect::<Result<Vec<_>, _>>();
         let operand =
@@ -173,6 +175,19 @@ impl PostgreSQLTranslator {
                 Syntax::NamedArgument(a.name.clone()),
                 vec![operand(&a.arg)?],
             ),
+            Node::SubLink(s) => {
+                let Some(Node::SelectStmt(q)) = &s.subselect.as_ref().unwrap().node else {
+                    return Ok(None);
+                };
+                let query = Box::new(self.translate_select(q)?);
+                match s.sub_link_type() {
+                    ExistsSublink => Expr::Exists(query),
+                    ArraySublink => {
+                        self.syntax_expr(Syntax::ArrayQuery, vec![Expr::Subquery(query)])
+                    }
+                    _ => Expr::Subquery(query),
+                }
+            }
             _ => return Ok(None),
         }))
     }
