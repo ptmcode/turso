@@ -32,6 +32,25 @@ fn result_column_types_agree_with_postgres() {
     )
     .expect("the database opens");
     let tursopg = Connection::connect(&db).expect("the connection opens");
+    if let Some(path) = std::env::var_os("REPLAY_CASES") {
+        let stored = std::fs::read_to_string(path).expect("read replay file");
+        let mut lines = stored.lines();
+        let ddl = lines.next().unwrap();
+        let columns = ddl
+            .strip_prefix("CREATE TEMP TABLE ty ")
+            .expect("temporary table fixture");
+        pg.query(ddl).unwrap();
+        tursopg
+            .execute(format!("CREATE TABLE ty {columns}"))
+            .unwrap();
+        run.cases = lines.clone().count();
+        assert!(run.cases > 0);
+        for sql in lines {
+            compare_statement(&pg, &tursopg, &mut run, sql);
+        }
+        run.finish();
+        return;
+    }
     // Both databases get the same table, so it has only the column types that
     // tursopg can create.
     let dropped = generator.retain_columns(|sql_type| {
@@ -49,11 +68,21 @@ fn result_column_types_agree_with_postgres() {
     tursopg
         .execute(generator.create_table_sql(false))
         .expect("tursopg creates the table");
+    let mut replay = std::env::var_os("SAVE_CASES")
+        .map(|path| std::fs::File::create(path).expect("create replay file"));
+    if let Some(file) = &mut replay {
+        use std::io::Write;
+        writeln!(file, "{}", generator.create_table_sql(true)).unwrap();
+    }
     for _ in 0..run.cases {
         generator.wrong_args = run.wrong_args && generator.r.one_in(3);
         let case = generator.begin_case(true);
         let expression = generator.expression();
         let select = format!("SELECT {expression} AS c{} LIMIT 1", case.from);
+        if let Some(file) = &mut replay {
+            use std::io::Write;
+            writeln!(file, "{select}").unwrap();
+        }
         compare_statement(&pg, &tursopg, &mut run, &select);
     }
     run.finish();
