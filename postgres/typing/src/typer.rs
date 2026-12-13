@@ -227,9 +227,15 @@ pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> R
     for table in level.relations {
         level.bind(table.clone())?;
     }
-    let value = level.typed(expr)?;
-    level.check_sort_collations()?;
+    let mut value = level.typed(expr)?;
+    level.expression_windows(&mut value)?;
     Ok(value)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprContext {
+    Ordinary,
+    WindowDefinition,
 }
 
 #[derive(Clone)]
@@ -242,8 +248,10 @@ struct Typer<'a> {
     params: &'a RefCell<BTreeMap<u32, u32>>,
     bindings: &'a RefCell<BTreeMap<i32, Binding>>,
     scopes: Vec<query::Scope>,
+    windows: RefCell<Vec<ast::Over>>,
     // Share deferred sort errors with expressions at this query level.
     sort_conflict: Rc<Cell<bool>>,
+    expr_context: ExprContext,
 }
 impl<'a> Typer<'a> {
     fn new(
@@ -269,7 +277,9 @@ impl<'a> Typer<'a> {
             params,
             bindings,
             scopes: vec![],
+            windows: RefCell::default(),
             sort_conflict: Rc::default(),
+            expr_context: ExprContext::Ordinary,
         }
     }
     fn node(&self, kind: Kind, oid: i64, children: Vec<TypedExpr>) -> Result<TypedExpr> {

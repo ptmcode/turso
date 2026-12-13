@@ -34,7 +34,8 @@ impl Typer<'_> {
         // transformFuncCall analyzes WITHIN GROUP in ORDER BY context.
         // Placement checks for the outer call follow overload resolution.
         if !mods.within.is_empty() {
-            let order = self.clone();
+            let mut order = self.clone();
+            order.expr_context = ExprContext::Ordinary;
             for item in mods.within {
                 args.push(order.typed(order.sort_operand(&item.expr))?)
             }
@@ -82,9 +83,6 @@ impl Typer<'_> {
         )?;
         let aggregate = detail.code == FuncDetailCode::Aggregate;
         let window = over.is_some();
-        if window {
-            return Err(Unsupported::Call.into());
-        }
         let oid = detail.funcid as u32;
         match detail.code {
             FuncDetailCode::NotFound => {
@@ -212,6 +210,13 @@ impl Typer<'_> {
         } else {
             0
         };
+        // transformWindowDefinitions runs after the target list and LIMIT.
+        if let Some(spec) = over {
+            if self.expr_context == ExprContext::WindowDefinition {
+                return Err(reject("42P20", "nested window definition"));
+            }
+            self.windows.borrow_mut().push(spec.clone());
+        }
         let set = self.catalog.returns_set(oid);
         let kind = Kind::Function {
             oid,

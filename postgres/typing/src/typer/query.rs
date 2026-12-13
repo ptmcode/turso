@@ -257,11 +257,115 @@ impl Typer<'_> {
         ))
     }
 
-    pub(super) fn check_sort_collations(&self) -> Result<()> {
+    pub(super) fn expression_windows(&self, value: &mut TypedExpr) -> Result<()> {
+        let references = std::mem::take(&mut *self.windows.borrow_mut());
+        for spec in references {
+            let ast::Over::Window(w) = spec else {
+                return Err(reject("42704", "window lookup"));
+            };
+            let spec = self.inherit_window(w, &BTreeMap::new())?;
+            value.children.extend(self.window(&spec)?);
+        }
+        value.arity = value.children.len();
+        self.check_sort_collations()
+    }
+
+    fn check_sort_collations(&self) -> Result<()> {
         if self.sort_conflict.get() {
             return Err(reject("42P21", "sort or group collation"));
         }
         Ok(())
+    }
+
+    fn inherit_window(
+        &self,
+        mut w: ast::Window,
+        defs: &BTreeMap<&str, ast::Window>,
+    ) -> Result<ast::Window> {
+        if let Some(name) = &w.base {
+            let base = defs
+                .get(name.as_str())
+                .ok_or_else(|| reject("42704", "window lookup"))?;
+            if !w.partition_by.is_empty()
+                || (!base.order_by.is_empty() && !w.order_by.is_empty())
+                || base.frame_clause.is_some()
+            {
+                return Err(reject("42P20", "window override"));
+            }
+            w.partition_by.clone_from(&base.partition_by);
+            if w.order_by.is_empty() {
+                w.order_by.clone_from(&base.order_by);
+            }
+        }
+        Ok(w)
+    }
+
+    fn window(&self, w: &ast::Window) -> Result<Vec<TypedExpr>> {
+        let mut level = self.clone();
+        level.expr_context = ExprContext::WindowDefinition;
+        let mut items = vec![];
+        for key in &w.order_by {
+            items.push(level.sort(&key.expr)?)
+        }
+        for key in &w.partition_by {
+            let value = level.output(level.typed(key)?)?;
+            level.require_comparison(&value, false)?;
+            items.push(value)
+        }
+        if let Some(frame) = &w.frame_clause {
+            if w.order_by.is_empty() && frame.mode == ast::FrameMode::Groups {
+                return Err(reject("42P20", "GROUPS without order"));
+            }
+            for bound in std::iter::once(&frame.start).chain(&frame.end) {
+                if let ast::FrameBound::Following(e) | ast::FrameBound::Preceding(e) = bound {
+                    let range = frame.mode == ast::FrameMode::Range;
+                    if range && w.order_by.len() != 1 {
+                        return Err(reject("42P20", "RANGE requires one order key"));
+                    }
+                    let value = level.typed(e)?;
+                    let offset = if range {
+                        self.range_offset(self.base(items[0].oid())?, value.oid())?
+                    } else {
+                        20
+                    };
+                    let value = self.convert(value, ty(offset), Coercion::Assignment)?;
+                    if value.contains(|k| matches!(k, Kind::Column { depth: 0, .. })) {
+                        return Err(reject("42P10", "window frame variable"));
+                    }
+                    items.push(value)
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    // transformFrameOffset prefers an exact match, or the sort key type
+    // when the offset is unknown.
+    fn range_offset(&self, sort: i64, actual: i64) -> Result<i64> {
+        let preferred = if actual == UNKNOWNOID { sort } else { actual };
+        let mut result = None;
+        let mut count = 0;
+        for offset in self.catalog.range_offsets(sort) {
+            if resolve::can_coerce_type(self.catalog, &[actual], &[offset], Coercion::Implicit)? {
+                if offset == preferred {
+                    return Ok(offset);
+                }
+                result = Some(offset);
+                count += 1;
+            }
+        }
+        result
+            .filter(|_| count == 1)
+            .ok_or_else(|| {
+                reject(
+                    "0A000",
+                    format!(
+                        "RANGE with offset PRECEDING/FOLLOWING is not supported for column type {} and offset type {}",
+                        self.catalog.format_type_name(sort),
+                        self.catalog.format_type_name(actual)
+                    ),
+                )
+            })
     }}
 
 impl Typer<'_> {
