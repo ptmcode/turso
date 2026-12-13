@@ -34,6 +34,12 @@ impl Catalog for Builtins {
             .find(|t| t.typisdefined && t.typname == name && i64::from(t.typnamespace) == namespace)
             .map(|t| t.oid)
     }
+    fn collation(&self, ns: Option<i64>, name: &str) -> Option<u32> {
+        turso_pg_catalog::PG_COLLATION
+            .iter()
+            .find(|c| c.collname == name && ns.is_none_or(|n| n == i64::from(c.collnamespace)))
+            .map(|c| c.oid)
+    }
     fn type_oid(&self, name: &str) -> Option<u32> {
         PG_TYPE
             .iter()
@@ -225,6 +231,7 @@ impl ResolverCatalog for Builtins {
         let ty = PgType::by_oid(u32::try_from(oid).ok()?)?;
         Some(TypeRow {
             base: i64::from(ty.typbasetype),
+            collation: ty.typcollation,
             category: ty.typcategory,
             is_preferred: ty.typispreferred,
             kind: match ty.typtype {
