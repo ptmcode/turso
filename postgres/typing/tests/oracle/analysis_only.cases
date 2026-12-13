@@ -114,3 +114,6 @@ SELECT (r).* FROM (SELECT r FROM (SELECT ROW(1,2) r) t) u
 WITH t(r) AS (SELECT ROW(1, 'a'::text)) SELECT (SELECT (r).f2) FROM t
 SELECT (r).* FROM (SELECT ROW(x, y) r FROM ty) t
 SELECT ((SELECT ROW(1,2))).f1
+SELECT key, value FROM json_each('{"a":1}')
+SELECT * FROM jsonb_each_text('{}') WITH ORDINALITY
+SELECT v FROM json_each('{}') AS j(k,v)
