@@ -446,6 +446,24 @@ fn expanded_regressions() {
 
 #[test]
 #[ignore = "requires PG_DSN"]
+fn assignments() {
+    let cases = [
+        "DELETE FROM ty RETURNING count(*)",
+        "DELETE FROM ty WHERE i=$1 RETURNING *",
+        "DELETE FROM ty WHERE i RETURNING 'ok'",
+    ];
+    assert_eq!(
+        run(
+            "assignment",
+            "CREATE TEMP TABLE ty (i int, t text)",
+            cases.into_iter()
+        ),
+        0
+    );
+}
+
+#[test]
+#[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
     let ddl = lines.next().unwrap();
