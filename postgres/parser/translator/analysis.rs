@@ -30,6 +30,7 @@ pub enum Syntax {
     Cast(i32, ast::Type),
     Literal(i32),
     ScalarArray(Vec<String>),
+    Comparison(Vec<String>),
     ArrayQuery,
     BooleanTest(pg::BoolTestType),
     SqlValue(pg::SqlValueFunctionOp, i32),
@@ -184,6 +185,16 @@ impl PostgreSQLTranslator {
                     ExistsSublink => Expr::Exists(query),
                     ArraySublink => {
                         self.syntax_expr(Syntax::ArrayQuery, vec![Expr::Subquery(query)])
+                    }
+                    AnySublink | AllSublink | RowcompareSublink => {
+                        let mut name = extract_key_columns(&s.oper_name)?;
+                        if name.is_empty() {
+                            name.push("=".into())
+                        }
+                        self.syntax_expr(
+                            Syntax::Comparison(name),
+                            vec![operand(&s.testexpr)?, Expr::Subquery(query)],
+                        )
                     }
                     _ => Expr::Subquery(query),
                 }
