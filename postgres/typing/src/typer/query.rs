@@ -50,13 +50,14 @@ impl TypedExpr {
 
 impl Typer<'_> {
     pub(super) fn query(&self, select: &ast::Select, output: bool) -> Result<TypedQuery> {
-        self.query_body(select, output)
+        self.query_body(select, output, None)
     }
 
     fn query_body(
         &self,
         select: &ast::Select,
         output: bool,
+        recursive: Option<(&str, &[ast::IndexedColumn])>,
     ) -> Result<TypedQuery> {
         let (mut level, clauses) = self.enter(&select.with)?;
         let mut q = level.one_select(
@@ -67,7 +68,14 @@ impl Typer<'_> {
             level.finish_select(&select.body.select, &mut q)?;
         }
         q.clauses.extend(clauses);
-        for branch in &select.body.compounds {
+        for (index, branch) in select.body.compounds.iter().enumerate() {
+            // determineRecursiveColTypes publishes the left side of UNION
+            // before transforming the recursive term.
+            let recursive = recursive.filter(|_| index + 1 == select.body.compounds.len());
+            if let Some((name, columns)) = recursive {
+                q.targets = self.output_columns(q.targets)?;
+                level.ctes.push(q.cte(name, columns)?);
+            }
             *level.scopes.last_mut().unwrap() = Scope::default();
             let mut right = level.one_select(&branch.select, false)?;
             level.finish_select(&branch.select, &mut right)?;
@@ -78,6 +86,7 @@ impl Typer<'_> {
             q.clauses.extend(right.group_keys);
             let mut targets = vec![];
             for (l, r) in q.targets.into_iter().zip(right.targets) {
+                let (initial, coll) = (l.ty, l.collation);
                 let merged = self.merge(
                     vec![l, r],
                     match branch.operator {
@@ -91,6 +100,14 @@ impl Typer<'_> {
                         return Err(reject("42P21", "set operation collation"));
                     }
                     level.comparison_type(merged.oid(), false)?;
+                }
+                if recursive.is_some() {
+                    if initial != merged.ty {
+                        return Err(reject("42804", "recursive column type"));
+                    }
+                    if coll != merged.collation {
+                        return Err(reject("42P21", "recursive column collation"));
+                    }
                 }
                 targets.push(merged);
             }
@@ -159,14 +176,13 @@ impl Typer<'_> {
         let mut clauses = vec![];
         if let Some(with) = with {
             for cte in &with.ctes {
-                let name = cte.tbl_name.as_str();
-                if matches!(
-                    Syntax::lookup(level.syntax, name),
-                    Some(Syntax::RecursiveCte(_))
-                ) {
-                    return Err(Unsupported::Node("recursive CTE").into());
-                }
-                let sub = level.query(&cte.select, true)?;
+                let (name, recursive) = match Syntax::lookup(level.syntax, cte.tbl_name.as_str()) {
+                    Some(Syntax::RecursiveCte(name)) => {
+                        (name.as_str(), Some((name.as_str(), cte.columns.as_slice())))
+                    }
+                    _ => (cte.tbl_name.as_str(), None),
+                };
+                let sub = level.query_body(&cte.select, true, recursive)?;
                 level.ctes.push(sub.cte(name, &cte.columns)?);
                 clauses.push(sub.into_node(self, RECORDOID)?);
             }
