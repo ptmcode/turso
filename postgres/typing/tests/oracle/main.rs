@@ -349,6 +349,10 @@ fn regressions() {
     );
 }
 
+#[allow(dead_code)]
+#[path = "../../../frontend/tests/type_differential/generator.rs"]
+mod generator;
+
 #[test]
 fn xml_requires_feature_support() {
     let ordinary = parse("SELECT '<x/>'::text AS xml").unwrap();
