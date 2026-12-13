@@ -287,6 +287,7 @@ impl ResolverCatalog for Builtins {
             collation: ty.typcollation,
             category: ty.typcategory,
             is_preferred: ty.typispreferred,
+            input_strict: PgProc::by_oid(ty.typinput)?.proisstrict,
             kind: match ty.typtype {
                 'c' => TypeKind::Composite,
                 'd' => TypeKind::Domain,
