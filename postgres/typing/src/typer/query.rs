@@ -476,6 +476,119 @@ impl Typer<'_> {
                 clauses.push(sub.into_node(self, RECORDOID)?);
                 r
             }
+            ast::SelectTable::TableCall(n, args, alias) => {
+                if let Some(Syntax::TableFunction {
+                    name,
+                    alias,
+                    columns,
+                    definitions,
+                    ordinality,
+                }) = Syntax::lookup(self.syntax, n.name.as_str())
+                {
+                    let mut rel = Relation {
+                        name: alias.as_ref().unwrap_or(name).clone(),
+                        ..Default::default()
+                    };
+                    for (e, fields) in args.iter().zip(definitions) {
+                        let call = self.typed(e)?;
+                        if call.has_aggregate() {
+                            return Err(reject("42803", "aggregate in FROM"));
+                        }
+                        if call.has_window() {
+                            return Err(reject("42P20", "window in FROM"));
+                        }
+                        if !fields.is_empty() {
+                            if call.oid() != RECORDOID
+                                || matches!(call.kind, Kind::Function {oid,..} if !self.catalog.output_parameters(oid).is_empty())
+                            {
+                                return Err(reject("42601", "redundant column definition list"));
+                            }
+                            let mut seen = std::collections::BTreeSet::new();
+                            for (label, name) in fields {
+                                if !seen.insert(label) {
+                                    return Err(reject("42701", "duplicate record column"));
+                                }
+                                let ty = self.named_type(name)?;
+                                rel.columns.push(Column {
+                                    name: label.clone(),
+                                    ty,
+                                    collation: self.type_row(i64::from(ty.id.0))?.collation,
+                                });
+                            }
+                            clauses.push(call);
+                            continue;
+                        }
+                        if let Kind::Function { oid, .. } = call.kind {
+                            if call.oid() == RECORDOID {
+                                let outputs = self.catalog.output_parameters(oid);
+                                if outputs.is_empty() {
+                                    return Err(reject("42601", "record column definition list"));
+                                }
+                                for (i, (name, field_oid)) in outputs.into_iter().enumerate() {
+                                    let field = i64::from(field_oid);
+                                    rel.columns.push(Column {
+                                        name: if name.is_empty() {
+                                            format!("column{}", i + 1)
+                                        } else {
+                                            name
+                                        },
+                                        ty: ty(field),
+                                        collation: self.type_row(field)?.collation,
+                                    });
+                                }
+                                clauses.push(call);
+                                continue;
+                            }
+                        }
+                        if let Some(composite) =
+                            self.relations.iter().find(|r| r.row_type == call.ty.id.0)
+                        {
+                            rel.columns.extend(composite.columns.clone());
+                        } else {
+                            let label = if args.len() == 1 {
+                                rel.name.clone()
+                            } else {
+                                self.output_name(e).into()
+                            };
+                            rel.columns.push(Column {
+                                name: label,
+                                ty: call.ty,
+                                collation: call.collation,
+                            });
+                        }
+                        clauses.push(call);
+                    }
+                    if *ordinality {
+                        rel.columns.push(Column {
+                            name: "ordinality".into(),
+                            ty: ty(20),
+                            collation: 0,
+                        });
+                    }
+                    if columns.len() > rel.columns.len() {
+                        return Err(reject("42P10", "function column count"));
+                    }
+                    for (c, n) in rel.columns.iter_mut().zip(columns) {
+                        c.name.clone_from(n);
+                    }
+                    return self.bind(rel);
+                }
+                let name = n.name.as_str();
+                let args = args.iter().map(|e| self.typed(e)).collect::<Result<_>>()?;
+                let call = self.function_call(&[name.into()], args, Default::default())?;
+                let alias = alias.as_ref().map_or(name, |a| a.name().as_str());
+                let col = Column {
+                    name: alias.into(),
+                    ty: call.ty,
+                    collation: call.collation,
+                };
+                clauses.push(call);
+                Relation {
+                    name: alias.into(),
+                    columns: vec![col],
+                    ..Default::default()
+                }
+            }
             ast::SelectTable::Sub(f, None) => return self.bind_from(f, clauses),
             ast::SelectTable::Sub(f, Some(alias)) => {
                 // The alias hides the input names. Keep the relation identity
@@ -504,7 +617,6 @@ impl Typer<'_> {
                 relation.namespace = 0;
                 relation
             }
-            _ => return Err(Unsupported::Node("FROM source").into()),
         };
         self.bind(rel)
     }
