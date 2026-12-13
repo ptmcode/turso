@@ -1,4 +1,4 @@
-//! `DialectTyping::type_expr` for PostgreSQL.
+//! Bind PostgreSQL statements to the session catalog before translation.
 
 use crate::catalog::{user_array_type_oid, user_type_oid};
 use std::sync::Arc;
@@ -86,6 +86,50 @@ impl Catalog for RegisteredNames {
 
 #[turso_macros::delegate(to = PgCatalog)]
 impl ResolverCatalog for RegisteredNames {}
+
+#[derive(Default)]
+pub(crate) struct StatementTypes {
+    pub parameters: Vec<u32>,
+    pub results: Vec<ast::DialectType>,
+}
+
+/// Resolve the original query before execution translation rewrites operators,
+/// casts, subqueries and function names.
+pub(crate) fn statement_types(
+    conn: &Arc<Connection>,
+    parsed: &turso_pg_parser::ParseResult,
+    parameters: &[u32],
+) -> Result<StatementTypes> {
+    use turso_pg_parser::translator::PostgreSQLTranslator;
+    if !turso_pg_parser::is_query(parsed) {
+        return Ok(StatementTypes::default());
+    }
+    let source = PostgreSQLTranslator::new()
+        .translate_for_analysis(parsed)
+        .map_err(crate::error::sql_parse_error)?;
+    let catalog = SessionCatalog::new(conn)?;
+    let relations = catalog.relations(&source.relations, &mut Vec::new())?;
+    let tree = turso_pg_typing::analyze(
+        &source,
+        &catalog,
+        turso_pg_typing::Inputs {
+            relations: &relations,
+            parameters,
+            read_literal: Some(&|oid, text| catalog.read_literal(oid, text)),
+            bound: None,
+        },
+    )
+    .map_err(|e| match e {
+        Error::Rejected(e) => resolve_error(&e),
+        Error::Unsupported(reason) => {
+            crate::error::not_supported(format!("query analysis ({reason:?})"))
+        }
+    })?;
+    Ok(StatementTypes {
+        parameters: tree.parameters,
+        results: tree.query.targets.iter().map(|t| t.ty).collect(),
+    })
+}
 
 struct SessionCatalog<'a> {
     conn: &'a Arc<Connection>,
