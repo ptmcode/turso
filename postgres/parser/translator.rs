@@ -3971,7 +3971,16 @@ impl PostgreSQLTranslator {
     }
 
     fn translate_expr(&self, node: &pg_query::protobuf::Node) -> Result<ast::Expr, ParseError> {
-        self.translate_expression_node(node)
+        use pg_query::protobuf::node::Node;
+        let expr = self.translate_expression_node(node)?;
+        let literal = matches!(&expr, ast::Expr::Literal(ast::Literal::String(_)))
+            || matches!(&expr, ast::Expr::Literal(ast::Literal::Numeric(n)) if n.parse::<i64>().is_ok());
+        if self.analysis.is_some() && literal {
+            if let Some(Node::AConst(c)) = &node.node {
+                return Ok(self.syntax_expr(analysis::Syntax::Literal(c.location), vec![expr]));
+            }
+        }
+        Ok(expr)
     }
 
     fn translate_expression_node(

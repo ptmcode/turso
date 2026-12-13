@@ -2,7 +2,8 @@
 //! syntax that Turso's execution AST does not distinguish. Its name indexes
 //! this statement's annotations. SQL identifiers cannot contain NUL.
 use super::{
-    ast, exact_name, extract_key_columns, function_call, ParseError, ParseResult,
+    ast, exact_name, extract_key_columns, function_call, non_decimal_literal_as_decimal,
+    ParseError, ParseResult,
     PostgreSQLTranslator,
 };
 use pg_query::protobuf::{self as pg, node::Node};
@@ -22,6 +23,7 @@ pub enum Syntax {
         name: Vec<String>,
         variadic: bool,
     },
+    Literal(i32),
     NamedArgument(String),
 }
 
@@ -49,7 +51,8 @@ impl PostgreSQLTranslator {
     }
 
     pub(super) fn preserve_syntax(&self, node: &pg::Node) -> Result<Option<ast::Expr>, ParseError> {
-        use ast::Expr;
+        use ast::{Expr, Literal};
+        use pg::a_const::Val;
         let expr = |n: &pg::Node| self.translate_expr(n);
         let list = |ns: &[pg::Node]| ns.iter().map(expr).collect::<Result<Vec<_>, _>>();
         let operand =
@@ -58,6 +61,18 @@ impl PostgreSQLTranslator {
             return Ok(None);
         };
         Ok(Some(match node {
+            Node::AConst(c) => match &c.val {
+                Some(Val::Boolval(b)) => Expr::Literal(if b.boolval {
+                    Literal::True
+                } else {
+                    Literal::False
+                }),
+                Some(Val::Fval(f)) => Expr::Literal(Literal::Numeric(
+                    non_decimal_literal_as_decimal(&f.fval).unwrap_or_else(|| f.fval.clone()),
+                )),
+                Some(Val::Bsval(b)) => Expr::Literal(Literal::Blob(b.bsval.clone())),
+                _ => return Ok(None),
+            },
             Node::FuncCall(f) => {
                 let name = self.syntax_name(Syntax::Function {
                     location: f.location,
