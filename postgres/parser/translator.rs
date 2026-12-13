@@ -2737,12 +2737,14 @@ impl PostgreSQLTranslator {
             }
         }
 
-        reject_duplicate_columns(
-            sets.iter()
-                .flat_map(|s| s.col_names.iter().map(|n| n.as_str())),
-            "UPDATE",
-            SQLSTATE_SYNTAX_ERROR,
-        )?;
+        if self.analysis.is_none() {
+            reject_duplicate_columns(
+                sets.iter()
+                    .flat_map(|s| s.col_names.iter().map(|n| n.as_str())),
+                "UPDATE",
+                SQLSTATE_SYNTAX_ERROR,
+            )?;
+        }
 
         // Translate WHERE clause
         let where_clause = if let Some(where_node) = &update.where_clause {
@@ -2761,7 +2763,8 @@ impl PostgreSQLTranslator {
             None
         };
 
-        if !update.from_clause.is_empty()
+        if self.analysis.is_none()
+            && !update.from_clause.is_empty()
             && update
                 .returning_clause
                 .as_ref()
