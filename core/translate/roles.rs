@@ -26,7 +26,9 @@ use crate::translate::plan::{
 };
 use crate::translate::row_security::translate_access_statement;
 use crate::vdbe::builder::ProgramBuilder;
-use crate::{bail_parse_error, AccessStatement, LimboError, RelationName, Result, MAIN_DB_ID};
+use crate::{
+    bail_parse_error, AccessStatement, ColumnGrant, LimboError, RelationName, Result, MAIN_DB_ID,
+};
 
 const MAIN_SCHEMA_NAME: &str = "main";
 
@@ -873,12 +875,13 @@ pub fn translate_grant(
     program: &mut ProgramBuilder,
     connection: &Arc<Connection>,
 ) -> Result<()> {
-    let (privileges, on_sequences, relations) = match &grant.objects {
+    let (privileges, column_privileges, on_sequences, relations) = match &grant.objects {
         ast::GrantObjects::Relations {
             privileges,
+            column_privileges,
             on_sequences,
             relations,
-        } => (privileges, on_sequences, relations),
+        } => (privileges, column_privileges, on_sequences, relations),
         ast::GrantObjects::Schemas {
             privileges,
             schemas,
@@ -947,10 +950,24 @@ pub fn translate_grant(
             name: normalized_name,
         });
     }
+    let column_privileges: Vec<ColumnGrant> = column_privileges
+        .iter()
+        .map(|column_privilege| ColumnGrant {
+            privilege: column_privilege.privilege,
+            columns: column_privilege
+                .columns
+                .iter()
+                .map(|column| {
+                    crate::util::normalize_ident(resolver.schema().ident_rules(), column.as_str())
+                })
+                .collect(),
+        })
+        .collect();
     let statement = AccessStatement::Grant {
         revoke: grant.revoke,
         relations: &main_database_relations,
         privileges,
+        column_privileges: &column_privileges,
         grantees: &grant.grantees,
     };
     translate_access_statement(&statement, resolver, program, connection)

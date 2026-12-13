@@ -629,11 +629,14 @@ pub enum AccessStatement<'a> {
         owner: &'a NewOwner,
     },
     /// `GRANT privileges ON relations TO grantees`, or `REVOKE privileges ON
-    /// relations FROM grantees` when `revoke` is set.
+    /// relations FROM grantees` when `revoke` is set. `privileges` are on
+    /// the whole of each relation, and `column_privileges` on single columns
+    /// of each relation.
     Grant {
         revoke: bool,
         relations: &'a [RelationName],
         privileges: &'a [Privilege],
+        column_privileges: &'a [ColumnGrant],
         grantees: &'a [Grantee],
     },
     /// `GRANT privileges ON SCHEMA schemas TO grantees`, or `REVOKE` when
@@ -731,6 +734,15 @@ fn grant_or_revoke(revoke: bool) -> &'static str {
 pub struct RelationName {
     pub namespace: NamespaceId,
     pub name: String,
+}
+
+/// A privilege that a `GRANT` gives on single columns of a relation, or a
+/// `REVOKE` takes away from them. The column names are normalized. The
+/// dialect checks that each relation has the columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnGrant {
+    pub privilege: Privilege,
+    pub columns: Vec<String>,
 }
 
 /// What a statement's bytecode did to the dialect's tables. The dialect

@@ -1915,7 +1915,11 @@ pub enum GrantObjects {
     /// frontend expands a form like `ALL TABLES IN SCHEMA` before it builds
     /// this.
     Relations {
+        /// The privileges on the whole of each relation.
         privileges: Vec<Privilege>,
+        /// The privileges on single columns of each relation, such as
+        /// `SELECT (a, b)`.
+        column_privileges: Vec<ColumnPrivilege>,
         /// Whether the statement grants on `SEQUENCE`s rather than on
         /// tables, which names any relation.
         on_sequences: bool,
@@ -1929,6 +1933,15 @@ pub enum GrantObjects {
     /// `roles`: each grantee becomes a member of each of the roles, which
     /// are named.
     Roles(Vec<String>),
+}
+
+/// `privilege (columns)` of a `GRANT` or `REVOKE`: a privilege on single
+/// columns of a relation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ColumnPrivilege {
+    pub privilege: Privilege,
+    pub columns: Vec<Name>,
 }
 
 /// A privilege on a relation or a schema.

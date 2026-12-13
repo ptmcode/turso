@@ -1769,10 +1769,15 @@ impl WriteSql for Grant {
         match &self.objects {
             GrantObjects::Relations {
                 privileges,
+                column_privileges,
                 on_sequences,
                 relations,
             } => {
                 s.comma(privileges, context)?;
+                if !privileges.is_empty() && !column_privileges.is_empty() {
+                    s.punct(",")?;
+                }
+                s.comma(column_privileges, context)?;
                 s.keyword("ON")?;
                 if *on_sequences {
                     s.text("SEQUENCE")?;
@@ -1822,6 +1827,16 @@ impl WriteSql for Privilege {
             Self::Create => s.keyword("CREATE"),
             Self::All => s.keyword("ALL"),
         }
+    }
+}
+
+impl_display_for_write_sql!(ColumnPrivilege);
+impl WriteSql for ColumnPrivilege {
+    fn write_sql<C: ToSqlContext>(&self, s: &mut SqlWriter<'_>, context: &C) -> fmt::Result {
+        self.privilege.write_sql(s, context)?;
+        s.punct("(")?;
+        s.comma(&self.columns, context)?;
+        s.punct(")")
     }
 }
 

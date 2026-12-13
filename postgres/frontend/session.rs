@@ -2667,6 +2667,7 @@ fn grant_commands(conn: &Arc<Connection>, stmt: &PgGrantStmt) -> Result<Vec<Defe
             revoke: stmt.revoke,
             objects: ast::GrantObjects::Relations {
                 privileges: stmt.privileges.clone(),
+                column_privileges: stmt.column_privileges.clone(),
                 on_sequences: stmt.on_sequences,
                 relations,
             },
