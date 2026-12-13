@@ -173,7 +173,12 @@ pub fn func_get_detail(
     argtypes: &[i64],
 ) -> Result<FuncDetail, Reason> {
     let candidates = funcname_get_candidates(catalog, funcname, argtypes.len())?;
-    choose_candidate(catalog, funcname, argtypes, candidates)
+    let target = if argtypes.len() == 1 {
+        func_name_as_type(catalog, funcname.name)?
+    } else {
+        None
+    };
+    choose_candidate(catalog, funcname, argtypes, candidates, target, true)
 }
 
 pub(crate) fn choose_candidate(
@@ -181,6 +186,8 @@ pub(crate) fn choose_candidate(
     funcname: FunctionName<'_>,
     argtypes: &[i64],
     raw_candidates: Vec<FuncCandidate>,
+    cast_type: Option<i64>,
+    literal: bool,
 ) -> Result<FuncDetail, Reason> {
     let nargs = argtypes.len();
     let without_function = |code| FuncDetail {
@@ -198,10 +205,10 @@ pub(crate) fn choose_candidate(
 
     if best_candidate.is_none() {
         if nargs == 1 {
-            if let Some(target_type) = func_name_as_type(catalog, funcname.name)? {
+            if let Some(target_type) = cast_type {
                 let source_type = argtypes[0];
 
-                let iscoercion = if source_type == UNKNOWNOID {
+                let iscoercion = if literal && source_type == UNKNOWNOID {
                     true
                 } else {
                     let cpathtype = find_coercion_pathway(
