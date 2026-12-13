@@ -39,18 +39,6 @@ pub(crate) fn apply_cast(
         });
     };
     let resolution = resolve(cast.source, cast.target, cast.context)?;
-    // FIXME(registered-types): The type of an integer that has no registered type is a guess, int4, and the bytes of a cast to bytea are the width of the source type. The guess is exact for a literal that fits in 32 bits, and is refused for any other. PostgreSQL types a literal by its value and a function by the prorettype of its pg_proc row, so `4294967296::bytea` is 8 bytes there. A typed expression tree replaces this.
-    if cast.target == Bytea
-        && cast.source.is_integer()
-        && cast.source_is_a_guess
-        && !is_int4_literal(operand)
-    {
-        return Err(sqlstate_error_with_hint(
-            SQLSTATE_FEATURE_NOT_SUPPORTED,
-            "cannot cast an integer of unknown type to bytea",
-            "Cast the integer to smallint, integer or bigint first.",
-        ));
-    }
     let operand = match resolution {
         Resolution::Convert if needs_conversion(cast.source, cast.target) => {
             conversion_call(operand, cast.source, cast.target)
@@ -231,19 +219,6 @@ fn numeric_to_domain_base(source: &dyn Fn() -> CastSource, target: &TypeRef) -> 
     (source == Numeric && (base.is_integer() || matches!(base, Float4 | Float8))).then_some(base)
 }
 
-/// Whether `expr` is an integer written in the statement that PostgreSQL types
-/// integer, which is one that fits in 32 bits.
-fn is_int4_literal(expr: &ast::Expr) -> bool {
-    match expr {
-        ast::Expr::Parenthesized(inner) if inner.len() == 1 => is_int4_literal(&inner[0]),
-        ast::Expr::Unary(ast::UnaryOperator::Negative, inner) => is_int4_literal(inner),
-        ast::Expr::Literal(ast::Literal::Numeric(text)) => {
-            text.parse::<i64>().is_ok_and(|n| i32::try_from(n).is_ok())
-        }
-        _ => false,
-    }
-}
-
 /// Fails as PostgreSQL does when the DEFAULT of the column `column_name` has a
 /// type with no assignment cast to `column_type`.
 pub(crate) fn check_column_default(
@@ -373,9 +348,6 @@ struct TableCast {
     source: CastType,
     target: CastType,
     context: CastContext,
-    /// Whether `source` is the type that the engine gives an integer that has
-    /// no registered type, which is not the type PostgreSQL gives it.
-    source_is_a_guess: bool,
 }
 
 /// The cast from the type `source` gives to `target`, written in `context`,
@@ -412,19 +384,21 @@ fn table_cast(
         }
         CastRule::Engine => return Ok(None),
     };
-    let mut source_is_a_guess = false;
     let (source, context) = match source() {
         // A string literal or a parameter takes the input of the target type.
         CastSource::Untyped => (Text, CastContext::Explicit),
         CastSource::Typed(source, _) => match cast_rule(&source, NamePlace::Value)? {
-            CastRule::Table(cast_type) => {
-                source_is_a_guess = matches!(
-                    &source.identity,
-                    TypeIdentity::Name(name) if name.eq_ignore_ascii_case("integer")
-                );
-                (cast_type, context)
-            }
+            CastRule::Table(cast_type) => (cast_type, context),
             CastRule::Engine => {
+                if target == Bytea
+                    && matches!(&source.identity, TypeIdentity::Name(name) if name.eq_ignore_ascii_case("integer"))
+                {
+                    return Err(sqlstate_error_with_hint(
+                        SQLSTATE_FEATURE_NOT_SUPPORTED,
+                        "cannot cast an integer of unknown type to bytea",
+                        "Cast the integer to smallint, integer or bigint first.",
+                    ));
+                }
                 if matches!(target, Int2Vector | OidVector) && source.array_dimensions > 0 {
                     return Err(array_to_vector_error(&source, target));
                 }
@@ -438,7 +412,6 @@ fn table_cast(
         source,
         target,
         context,
-        source_is_a_guess,
     }))
 }
 
@@ -707,21 +680,13 @@ enum NamePlace {
     Value,
 }
 
-/// FIXME(pg-catalog): This guesses a PostgreSQL type from the name of a type that is not registered. Core gives an expression the SQLite name of its type, so the same name is a different type in a different place. Once text is a registered type, as the integer types and floats are, they are read by `registered_cast_type`, and this function and `NamePlace` go away.
 /// The type of `CASTS` that the lowercase name `name` of a type that is not
 /// registered stands for.
 fn named_cast_type(name: &str, place: NamePlace) -> Option<CastType> {
     use NamePlace::{CastTarget, Column, Value};
     Some(match (name, place) {
-        // FIXME(pg-catalog): An integer written in the statement and the result of a function have no registered type, and core types them INTEGER. They are read as int4, also when PostgreSQL types them bigint, so `count(*)::boolean` is accepted where PostgreSQL has no cast from bigint. The target type still checks its range. Result types from pg_proc, and a literal typed by its size, give the expression its real type.
-        ("integer", Value) => Int4,
         ("bytea", _) => Bytea,
-        // FIXME(pg-catalog): A money column is REAL in the schema, and core names the result of a function that PostgreSQL types float8 or numeric REAL. Both are read as float8. Result types from pg_proc, and a registered money type, give them their real type.
-        ("real", Column | Value) => Float8,
-        // A decimal literal, which core types NUMERIC.
-        ("numeric", Value) => Numeric,
-        // FIXME(pg-catalog): The translator lowers a CAST to xml, bit, varbit, tsvector and tsquery to a CAST to TEXT, so all of them are cast as text here. Registered types that keep their name in the CAST replace this.
-        ("text", _) => Text,
+        ("text", Column | CastTarget) => Text,
         (_, Column | CastTarget | Value) => return None,
     })
 }
@@ -746,8 +711,8 @@ const ENGINE_RULE_TYPES: &[&str] = &[
 /// that stands for a PostgreSQL type whose casts the engine decides.
 fn is_lowered_type_name(name: &str, place: NamePlace) -> bool {
     match name {
-        "integer" => place != NamePlace::Value,
-        "real" => place == NamePlace::CastTarget,
+        "integer" | "real" => true,
+        "numeric" | "text" => place == NamePlace::Value,
         "blob" | "any" => true,
         _ => false,
     }
