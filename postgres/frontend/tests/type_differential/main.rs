@@ -22,14 +22,13 @@ fn result_column_types_agree_with_postgres() {
         .expect("the timeout is set");
     let mut run = Run::from_env("type_differential");
     let mut generator = Generator::new(run.seed, run.wrong_args, &source::Builtins);
-    // Strict typing refuses what the typer can't type, so every PostgreSQL
-    // type that tursopg gives comes from the typer.
+    // Exercise the same execution path as an ordinary connection.
     let (_io, db) = turso_pg::open_database_with_typing(
         ":memory:",
         None,
         OpenFlags::default(),
         DatabaseOpts::new(),
-        TypingMode::Strict,
+        TypingMode::Fallback,
     )
     .expect("the database opens");
     let tursopg = Connection::connect(&db).expect("the connection opens");
@@ -86,7 +85,7 @@ fn ask_postgres(pg: &LivePg, select: &str) -> Expected {
 fn ask_tursopg(tursopg: &Connection, pg: &LivePg, select: &str) -> Answer {
     let statement = match tursopg.prepare(select) {
         Ok(statement) => statement,
-        Err(error) => return answer_of_error(error.to_string()),
+        Err(error) => return Answer::Error(error.to_string()),
     };
     let analyzed = statement
         .result_type(0)
@@ -102,16 +101,4 @@ fn ask_tursopg(tursopg: &Connection, pg: &LivePg, select: &str) -> Answer {
         .format_type(oid)
         .expect("PostgreSQL names every pg_type oid");
     Answer::Type(format!("{oid} {name}"))
-}
-
-/// The answer for a statement that fails with `message`: a refusal of the
-/// typer, with its reason, or another error.
-fn answer_of_error(message: String) -> Answer {
-    let refusal = message
-        .split_once("that the PostgreSQL typer can't type (")
-        .and_then(|(_, rest)| rest.rsplit_once(") is not supported"));
-    match refusal {
-        Some((reason, _)) => Answer::Refused(reason.to_string()),
-        None => Answer::Error(message),
-    }
 }
