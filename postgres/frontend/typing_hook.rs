@@ -151,6 +151,14 @@ impl<'a> SessionCatalog<'a> {
                 return Ok(());
             };
             if !array {
+                if let Some(labels) = ty.enum_values() {
+                    turso_core::types::EnumValue::position_of(labels, text).ok_or_else(|| {
+                        error(turso_core::LimboError::invalid_enum_label(
+                            ty.display_name().to_owned(),
+                            text.to_owned(),
+                        ))
+                    })?;
+                }
                 return Ok(());
             }
             user_type_oid(ty.stored_name())
