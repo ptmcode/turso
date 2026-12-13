@@ -36,6 +36,7 @@ pub enum Syntax {
     Field(String),
     ExpandRow,
     GroupingSet(GroupingSetKind),
+    Grouping,
     Subscripts {
         slice: bool,
         dimensions: usize,
@@ -105,6 +106,7 @@ impl PostgreSQLTranslator {
                 exact_name(extract_key_columns(&c.collname)?.join("\0")),
             ),
             Node::AArrayExpr(a) => self.syntax_expr(Syntax::Array(a.location), list(&a.elements)?),
+            Node::GroupingFunc(g) => self.syntax_expr(Syntax::Grouping, list(&g.args)?),
             Node::RowExpr(r) => self.syntax_expr(Syntax::Row, list(&r.args)?),
             Node::NullTest(n) => {
                 let arg = Box::new(operand(&n.arg)?);
