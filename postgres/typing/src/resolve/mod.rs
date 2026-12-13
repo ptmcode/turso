@@ -92,6 +92,8 @@ pub enum Reason {
     TooManyArguments,
     /// The catalog has no `pg_type` row for a type of the call.
     MissingType,
+    /// A concrete polymorphic element has no corresponding array.
+    MissingArrayType,
 }
 
 /// What the result type of the call is: the type of the row that PostgreSQL
