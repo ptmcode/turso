@@ -38,6 +38,10 @@ pub trait Catalog {
 
     fn pg_proc(&self, name: &str) -> Vec<ProcRow<'_>>;
 
+    fn inherits(&self, _child: i64, _parent: i64) -> bool {
+        false
+    }
+
     /// The name that PostgreSQL's `format_type` gives the type.
     fn format_type_name(&self, oid: i64) -> String;
 }
