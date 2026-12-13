@@ -20,7 +20,7 @@ pub fn type_of(expr: &ast::Expr, typer: &ExprTyper) -> ExprType {
         ast::Expr::TypedCall { result, .. } => registered_type_of(*result, typer),
         ast::Expr::Column { table, column, .. } => typer
             .column_reference_type(*table, *column)
-            .unwrap_or_else(|| typer.affinity_type(expr)),
+            .unwrap_or(ExprType::NotKnownYet),
         ast::Expr::RowId { .. } => ExprType::Builtin(BuiltinType::Integer),
         ast::Expr::Register { .. } | ast::Expr::Parameter(_) => {
             match typer.column_custom_type(expr) {
