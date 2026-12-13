@@ -191,6 +191,7 @@ impl Typer<'_> {
                 let right = self.op(b, self.typed(lhs)?, self.typed(end)?)?;
                 self.construct("between", 16, vec![left, self.boolean(right)?])
             }
+            Expr::InList { lhs, not, rhs } => self.in_list(self.typed(lhs)?, self.list(rhs)?, *not),
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }
@@ -328,6 +329,47 @@ impl Typer<'_> {
         Ok(self
             .node(Kind::Array, array, children)?
             .with_modifier(modifier.0))
+    }
+
+    fn in_list(&self, left: TypedExpr, right: Vec<TypedExpr>, not: bool) -> Result<TypedExpr> {
+        let op = if not { "<>" } else { "=" };
+        let (mut vars, mut others): (Vec<_>, Vec<_>) = right
+            .into_iter()
+            .partition(|e| e.contains(|k| matches!(k, Kind::Column { depth: 0, .. })));
+        let mut children = vec![];
+        if others.len() > 1 {
+            let ids = std::iter::once(left.oid())
+                .chain(others.iter().map(TypedExpr::oid))
+                .collect::<Vec<_>>();
+            if let Some(common) = resolve::generic::common_oid(self.catalog, &ids)? {
+                let array = self.type_row(common)?.array_type;
+                if array != 0
+                    && common != RECORDOID
+                    && resolve::can_coerce_type(
+                        self.catalog,
+                        &ids,
+                        &vec![common; ids.len()],
+                        Coercion::Implicit,
+                    )?
+                {
+                    let items = self.convert_list(
+                        std::mem::take(&mut others),
+                        ty(common),
+                        Coercion::Implicit,
+                    )?;
+                    children.push(self.operator(
+                        &[op.into()],
+                        vec![left.clone(), self.node(Kind::Array, array, items)?],
+                        true,
+                    )?);
+                }
+            }
+        }
+        vars.append(&mut others);
+        for r in vars {
+            children.push(self.boolean(self.op(op, left.clone(), r)?)?)
+        }
+        self.construct("in", 16, children)
     }
 
     pub(super) fn convert_list(
