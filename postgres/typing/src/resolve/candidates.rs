@@ -42,13 +42,14 @@ pub fn funcname_get_candidates(
     funcname: FunctionName<'_>,
     nargs: usize,
 ) -> Result<Vec<FuncCandidate>, Reason> {
-    candidates(catalog, funcname, nargs)
+    candidates(catalog, funcname, nargs, false)
 }
 
 pub fn candidates(
     catalog: &dyn Catalog,
     funcname: FunctionName<'_>,
     nargs: usize,
+    explicit_variadic: bool,
 ) -> Result<Vec<FuncCandidate>, Reason> {
     let mut result_list: Vec<FuncCandidate> = Vec::new();
 
@@ -64,7 +65,10 @@ pub fn candidates(
             continue;
         };
 
-        let variadic = pronargs <= nargs && procform.variadic != INVALID_OID;
+        if explicit_variadic && procform.variadic == INVALID_OID {
+            continue;
+        }
+        let variadic = !explicit_variadic && pronargs <= nargs && procform.variadic != INVALID_OID;
 
         if nargs + procform.default_count < pronargs {
             continue;
