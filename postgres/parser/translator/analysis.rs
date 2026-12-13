@@ -8,7 +8,7 @@ use super::{
 };
 use pg_query::protobuf::{self as pg, node::Node};
 
-pub use pg::{GroupingSetKind, SqlValueFunctionOp};
+pub use pg::{GroupingSetKind, JsonEncoding, JsonFormat, JsonFormatType, SqlValueFunctionOp};
 
 #[derive(Debug)]
 pub struct ParsedStatement {
@@ -37,6 +37,8 @@ pub enum Syntax {
     ExpandRow,
     GroupingSet(GroupingSetKind),
     Grouping,
+    Json(Box<JsonConstructor>),
+    JsonValue(JsonFormat),
     Subscripts {
         slice: bool,
         dimensions: usize,
@@ -44,6 +46,34 @@ pub enum Syntax {
     BooleanTest(pg::BoolTestType),
     SqlValue(pg::SqlValueFunctionOp, i32),
     NamedArgument(String),
+}
+
+#[derive(Debug)]
+pub struct JsonConstructor {
+    pub kind: JsonKind,
+    pub output: Option<JsonOutput>,
+}
+
+#[derive(Debug)]
+pub enum JsonKind {
+    Object,
+    Array,
+}
+
+impl JsonKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Object => "json_object",
+            Self::Array => "json_array",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct JsonOutput {
+    pub target: ast::Type,
+    pub setof: bool,
+    pub format: JsonFormat,
 }
 
 impl Syntax {
@@ -106,6 +136,21 @@ impl PostgreSQLTranslator {
                 exact_name(extract_key_columns(&c.collname)?.join("\0")),
             ),
             Node::AArrayExpr(a) => self.syntax_expr(Syntax::Array(a.location), list(&a.elements)?),
+            Node::JsonObjectConstructor(o) => {
+                let mut args = vec![];
+                for kv in &o.exprs {
+                    let Some(Node::JsonKeyValue(pair)) = &kv.node else {
+                        unreachable!("expected JSON key and value")
+                    };
+                    args.push(operand(&pair.key)?);
+                    args.push(self.json_value(pair.value.as_ref().unwrap())?);
+                }
+                self.json_constructor(JsonKind::Object, o.output.as_ref(), args)?
+            }
+            Node::JsonArrayConstructor(a) => {
+                self.json_constructor(JsonKind::Array, a.output.as_ref(), list(&a.exprs)?)?
+            }
+            Node::JsonValueExpr(v) => self.json_value(v)?,
             Node::GroupingFunc(g) => self.syntax_expr(Syntax::Grouping, list(&g.args)?),
             Node::RowExpr(r) => self.syntax_expr(Syntax::Row, list(&r.args)?),
             Node::NullTest(n) => {
@@ -245,6 +290,33 @@ impl PostgreSQLTranslator {
             }
             _ => return Ok(None),
         }))
+    }
+
+    fn json_constructor(
+        &self,
+        kind: JsonKind,
+        output: Option<&pg::JsonOutput>,
+        args: Vec<ast::Expr>,
+    ) -> Result<ast::Expr, ParseError> {
+        let output = if let Some(out) = output {
+            let target = out.type_name.as_ref().unwrap();
+            Some(JsonOutput {
+                target: written_type(target)?,
+                setof: target.setof,
+                format: out.returning.as_ref().unwrap().format.unwrap(),
+            })
+        } else {
+            None
+        };
+        Ok(self.syntax_expr(
+            Syntax::Json(Box::new(JsonConstructor { kind, output })),
+            args,
+        ))
+    }
+
+    fn json_value(&self, value: &pg::JsonValueExpr) -> Result<ast::Expr, ParseError> {
+        let raw = self.translate_expr(value.raw_expr.as_ref().unwrap())?;
+        Ok(self.syntax_expr(Syntax::JsonValue(value.format.unwrap()), vec![raw]))
     }
 
     pub(super) fn grouping_expr(&self, node: &pg::Node) -> Result<ast::Expr, ParseError> {
