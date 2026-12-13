@@ -426,6 +426,15 @@ fn analysis_only() {
             assert_eq!(json.ty.id.0, 3802);
         },
     );
+    check(
+        "SELECT x FROM ty TABLESAMPLE SYSTEM($1) REPEATABLE ($2)",
+        |tree| {
+            let sample = &tree.query.clauses[0];
+            assert!(matches!(sample.kind, Kind::TableSample { .. }));
+            assert_eq!(sample.argument_types, [700, 701]);
+            assert_eq!(sample.children[1].kind, Kind::Parameter(2));
+        },
+    );
 }
 
 #[test]
