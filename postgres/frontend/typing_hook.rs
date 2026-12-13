@@ -3,6 +3,7 @@
 use crate::catalog::{user_array_type_oid, user_type_oid};
 use std::sync::Arc;
 use turso_core::{ast, walk_expr_mut, Connection, Result, WalkControl};
+use turso_pg_typing::catalog::{Column, Relation};
 use turso_pg_typing::resolve::Catalog as ResolverCatalog;
 use turso_pg_typing::resolve::{catalog::Subscript, ProcRow, TypeKind, TypeRow};
 use turso_pg_typing::{Builtins, Catalog, Error};
@@ -112,6 +113,140 @@ impl<'a> SessionCatalog<'a> {
             conn,
             path,
             functions,
+        })
+    }
+
+    fn relations(
+        &self,
+        names: &[(Option<String>, String)],
+        views: &mut Vec<(i64, String)>,
+    ) -> Result<Vec<Relation>> {
+        names
+            .iter()
+            .filter_map(|(schema, name)| self.relation(schema.as_deref(), name, views).transpose())
+            .collect()
+    }
+
+    fn relation(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        views: &mut Vec<(i64, String)>,
+    ) -> Result<Option<Relation>> {
+        if schema.is_none_or(|ns| matches!(ns, "pg_catalog" | "information_schema")) {
+            let ns = schema
+                .and_then(|n| Builtins.namespace(n))
+                .unwrap_or(turso_pg_typing::resolve::catalog::PG_CATALOG_NAMESPACE);
+            if schema == Some("pg_catalog") && name.starts_with("__turso_internal_") {
+                if let Some(table) = self
+                    .conn
+                    .current_schema()
+                    .get_table(turso_core::NamespaceId::ROOT, name)
+                {
+                    return Ok(Some(Relation {
+                        namespace: ns,
+                        name: name.to_owned(),
+                        columns: table
+                            .columns()
+                            .iter()
+                            .filter(|c| !c.hidden())
+                            .map(|c| self.column(name, c))
+                            .collect::<Result<_>>()?,
+                        ..Default::default()
+                    }));
+                }
+            }
+            if let Some(class) = turso_pg_catalog::PG_CLASS
+                .iter()
+                .find(|r| r.relname == name && i64::from(r.relnamespace) == ns)
+            {
+                let oid = class.oid;
+                let mut columns: Vec<_> = turso_pg_catalog::PG_ATTRIBUTE
+                    .iter()
+                    .filter(|a| a.attrelid == oid && a.attnum > 0 && !a.attisdropped)
+                    .map(|a| Column {
+                        name: a.attname.to_owned(),
+                        ty: ast::DialectType {
+                            id: ast::TypeId(a.atttypid),
+                            modifier: ast::TypeMod(a.atttypmod),
+                        },
+                        collation: a.attcollation,
+                    })
+                    .collect();
+                // A local catalog can expose fewer columns, or use a different
+                // order. Match by name before expanding a star.
+                let schema = self.conn.current_schema();
+                if crate::catalog_table::is_catalog_table(name)
+                    || schema.has_table(turso_core::NamespaceId::ROOT, name)
+                {
+                    let exposed = crate::catalog::builtin_catalog_columns(&schema, name);
+                    columns = exposed
+                        .iter()
+                        .filter(|c| !c.hidden())
+                        .map(|c| {
+                            let column = c.name.as_deref().expect("named catalog column");
+                            columns
+                                .iter()
+                                .find(|attr| attr.name == column)
+                                .cloned()
+                                .map_or_else(|| self.column(name, c), Ok)
+                        })
+                        .collect::<Result<_>>()?;
+                }
+                return Ok(Some(Relation {
+                    namespace: i64::from(class.relnamespace),
+                    name: name.to_owned(),
+                    row_type: class.reltype,
+                    relkind: Some(class.relkind),
+                    columns,
+                    ..Default::default()
+                }));
+            }
+        }
+        for ns in crate::session::relation_lookup_namespaces(self.conn, schema) {
+            let id = ns.target.id;
+            let table = self
+                .conn
+                .with_schema(ns.database_id(), |s| s.get_table(id, name));
+            let Some(table) = table else { continue };
+            let columns = table
+                .columns()
+                .iter()
+                .filter(|col| !col.hidden())
+                .map(|col| self.column(name, col))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(Some(Relation {
+                namespace: crate::namespace::namespace_oid(id),
+                name: name.to_owned(),
+                columns,
+                ..Default::default()
+            }));
+        }
+        Ok(None)
+    }
+
+    fn column(&self, name: &str, col: &turso_core::schema::Column) -> Result<Column> {
+        let missing =
+            || crate::error::not_supported(format!("column type {} in {name}", col.ty_str));
+        let element = crate::catalog::stored_type_oid(&self.conn.current_schema(), &col.ty_str)
+            .ok_or_else(missing)?;
+        let oid = if col.array_dimensions() > 0 {
+            self.pg_type(element).ok_or_else(missing)?.array_type
+        } else {
+            element
+        };
+        let row = self.pg_type(oid).ok_or_else(missing)?;
+        Ok(Column {
+            name: col.name.clone().ok_or_else(missing)?,
+            ty: ast::DialectType {
+                id: ast::TypeId(oid.try_into().expect("a type OID fits in u32")),
+                modifier: ast::TypeMod(
+                    crate::catalog::attribute_typmod(col)
+                        .try_into()
+                        .expect("type modifier fits in i32"),
+                ),
+            },
+            collation: row.collation,
         })
     }
 }

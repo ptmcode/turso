@@ -2385,7 +2385,7 @@ fn simple_attribute_row(
 }
 
 /// The type modifier of a column, which is -1 when the type has none.
-fn attribute_typmod(column: &turso_core::schema::Column) -> i64 {
+pub(crate) fn attribute_typmod(column: &turso_core::schema::Column) -> i64 {
     let parameters: Option<Vec<i64>> = column
         .ty_params
         .iter()
