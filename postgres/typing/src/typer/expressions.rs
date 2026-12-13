@@ -179,6 +179,18 @@ impl Typer<'_> {
             }
             Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
             Expr::Array { elements } => self.array(elements, None),
+            Expr::Between {
+                lhs,
+                not,
+                start,
+                end,
+            } => {
+                let (a, b) = if *not { ("<", ">") } else { (">=", "<=") };
+                let left = self.op(a, self.typed(lhs)?, self.typed(start)?)?;
+                let left = self.boolean(left)?;
+                let right = self.op(b, self.typed(lhs)?, self.typed(end)?)?;
+                self.construct("between", 16, vec![left, self.boolean(right)?])
+            }
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }
