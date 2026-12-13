@@ -6673,7 +6673,7 @@ impl PostgreSQLTranslator {
         for node in sort_clause {
             match &node.node {
                 Some(pg_query::protobuf::node::Node::SortBy(sort_by)) => {
-                    let expr = if let Some(ref sort_node) = sort_by.node {
+                    let mut expr = if let Some(ref sort_node) = sort_by.node {
                         Box::new(self.translate_expr(sort_node)?)
                     } else {
                         return Err(ParseError::internal_error(
@@ -6686,6 +6686,17 @@ impl PostgreSQLTranslator {
                         Ok(pg_query::protobuf::SortByDir::SortbyDesc) => Some(ast::SortOrder::Desc),
                         Ok(pg_query::protobuf::SortByDir::SortbyUsing) => {
                             let names = extract_key_columns(&sort_by.use_op)?;
+                            if self.analysis.is_some() {
+                                expr = Box::new(
+                                    self.syntax_expr(analysis::Syntax::Sort(names), vec![*expr]),
+                                );
+                                sorted_columns.push(ast::SortedColumn {
+                                    expr,
+                                    order: None,
+                                    nulls: None,
+                                });
+                                continue;
+                            }
                             match unqualified_name(&names, is_pg_catalog).map(String::as_str) {
                                 Some("<") => Some(ast::SortOrder::Asc),
                                 Some(">") => Some(ast::SortOrder::Desc),

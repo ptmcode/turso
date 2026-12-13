@@ -45,6 +45,7 @@ pub enum Syntax {
     },
     BooleanTest(pg::BoolTestType),
     SqlValue(pg::SqlValueFunctionOp, i32),
+    Sort(Vec<String>),
     NamedArgument(String),
 }
 
