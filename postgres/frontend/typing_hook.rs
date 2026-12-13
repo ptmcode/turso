@@ -1,7 +1,9 @@
 //! `DialectTyping::type_expr` for PostgreSQL.
 
-use turso_core::{ast, walk_expr_mut, Result, WalkControl};
+use std::sync::Arc;
+use turso_core::{ast, walk_expr_mut, Connection, Result, WalkControl};
 use turso_pg_typing::resolve::Catalog as ResolverCatalog;
+use turso_pg_typing::resolve::ProcRow;
 use turso_pg_typing::{Builtins, Catalog, Error};
 
 use crate::catalog::TypingMode;
@@ -82,3 +84,78 @@ impl Catalog for RegisteredNames {
 
 #[turso_macros::delegate(to = PgCatalog)]
 impl ResolverCatalog for RegisteredNames {}
+
+struct SessionCatalog<'a> {
+    conn: &'a Arc<Connection>,
+    path: Vec<i64>,
+    functions: Vec<(String, crate::sql_functions::FunctionRow)>,
+}
+
+impl<'a> SessionCatalog<'a> {
+    fn new(conn: &'a Arc<Connection>) -> Result<Self> {
+        let mut path = Builtins.search_path().to_vec();
+        path.extend(
+            conn.search_order()
+                .iter()
+                .map(|q| crate::namespace::namespace_oid(q.target.id)),
+        );
+        let mut functions = vec![];
+        if let Some(state) = crate::schema_state::schema_state(&conn.current_schema()) {
+            for function in state.functions.iter() {
+                if let Some(row) = function.resolver_row()? {
+                    functions.push((function.name.clone(), row));
+                }
+            }
+        }
+        Ok(Self {
+            conn,
+            path,
+            functions,
+        })
+    }
+}
+
+#[turso_macros::delegate(to = Builtins)]
+impl Catalog for SessionCatalog<'_> {
+    fn search_path(&self) -> &[i64] {
+        &self.path
+    }
+
+    fn namespace(&self, name: &str) -> Option<i64> {
+        if matches!(name, "main" | "temp") {
+            return None;
+        }
+        Builtins.namespace(name).or_else(|| {
+            self.conn
+                .qualifier(name)
+                .map(|q| crate::namespace::namespace_oid(q.target.id))
+        })
+    }
+
+    fn function(&self, oid: u32) -> Option<turso_pg_typing::FunctionRow> {
+        Builtins.function(oid).or_else(|| {
+            let (_, row) = self
+                .functions
+                .iter()
+                .find(|(_, r)| r.oid == i64::from(oid))?;
+            Some(turso_pg_typing::FunctionRow {
+                arg_count: row.arg_types.len(),
+                result: row.result.try_into().ok()?,
+            })
+        })
+    }
+}
+
+#[turso_macros::delegate(to = Builtins)]
+impl ResolverCatalog for SessionCatalog<'_> {
+    fn pg_proc(&self, name: &str) -> Vec<ProcRow<'_>> {
+        let mut rows = Builtins.pg_proc(name);
+        rows.extend(
+            self.functions
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, row)| row.proc_row()),
+        );
+        rows
+    }
+}
