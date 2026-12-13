@@ -125,6 +125,9 @@ impl PostgreSQLTranslator {
                         .collect::<Result<_, _>>()?;
                     self.syntax_expr(syntax, args)
                 }
+                AexprBetweenSym | AexprNotBetweenSym => {
+                    self.translate_between_expr(a, a.kind() == AexprNotBetweenSym)?
+                }
                 _ => return Ok(None),
             },
             Node::FuncCall(f) => {
