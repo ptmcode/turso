@@ -112,6 +112,7 @@ pub struct NameUse {
 #[derive(Default)]
 pub struct PostgreSQLTranslator {
     analysis: Option<std::cell::RefCell<Vec<analysis::Syntax>>>,
+    analysis_relations: std::cell::RefCell<Vec<(Option<String>, String)>>,
     translating_index: std::cell::Cell<bool>,
     /// Set while a CREATE TABLE or ALTER TABLE statement is being translated.
     translating_table_definition: std::cell::Cell<bool>,
@@ -264,6 +265,20 @@ impl PostgreSQLTranslator {
     ) -> Result<ast::QualifiedName, ParseError> {
         if !range_var.catalogname.is_empty() {
             return Err(ParseError::not_supported("a cross-database reference"));
+        }
+        // Analysis looks up the PostgreSQL relation and its relkind before
+        // the execution translator maps catalog names to the main database.
+        if self.analysis.is_some() {
+            self.analysis_relations.borrow_mut().push((
+                (!range_var.schemaname.is_empty()).then(|| range_var.schemaname.clone()),
+                range_var.relname.clone(),
+            ));
+            return Ok(ast::QualifiedName {
+                namespace: (!range_var.schemaname.is_empty())
+                    .then(|| exact_name(&range_var.schemaname)),
+                name: exact_name(&range_var.relname),
+                alias: range_var.alias.as_ref().map(|a| exact_name(&a.aliasname)),
+            });
         }
         let is_information_schema_view = range_var.schemaname == "information_schema"
             && is_information_schema_view(&range_var.relname);
@@ -4074,7 +4089,11 @@ impl PostgreSQLTranslator {
                                 // schema.table.column. The table name is not mapped:
                                 // FROM aliases a renamed table with its original name.
                                 Ok(ast::Expr::DoublyQualified(
-                                    exact_name(schema_qualifier(&parts[0])?),
+                                    exact_name(if self.analysis.is_some() {
+                                        &parts[0]
+                                    } else {
+                                        schema_qualifier(&parts[0])?
+                                    }),
                                     exact_name(parts[1].clone()),
                                     exact_name(parts[2].clone()),
                                 ))

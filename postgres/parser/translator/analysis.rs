@@ -11,6 +11,8 @@ use pg_query::protobuf::{self as pg, node::Node};
 pub struct ParsedStatement {
     pub stmt: ast::Stmt,
     pub syntax: Vec<Syntax>,
+    /// Relation references before binding aliases and CTEs.
+    pub relations: Vec<(Option<String>, String)>,
 }
 
 #[derive(Debug)]
@@ -42,6 +44,7 @@ impl PostgreSQLTranslator {
         Ok(ParsedStatement {
             stmt,
             syntax: self.analysis.unwrap().into_inner(),
+            relations: self.analysis_relations.into_inner(),
         })
     }
 
