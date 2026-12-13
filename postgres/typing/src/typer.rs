@@ -288,6 +288,7 @@ enum ExprContext {
     Ordinary,
     Predicate,
     WindowDefinition,
+    Values,
 }
 
 #[derive(Clone)]

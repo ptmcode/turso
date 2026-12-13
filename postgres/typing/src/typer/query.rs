@@ -55,10 +55,10 @@ impl Typer<'_> {
             &select.body.select,
             output && select.body.compounds.is_empty(),
         )?;
+        q.clauses.extend(clauses);
         if !select.body.compounds.is_empty() {
             return Err(Unsupported::Node("set operation").into());
         }
-        q.clauses.extend(clauses);
         for key in &select.order_by {
             let value = level.sort_target(level.sort_operand(&key.expr), &q)?;
             level.check_sort_operator(&key.expr, &value)?;
@@ -124,7 +124,26 @@ impl Typer<'_> {
     fn one_select(&mut self, select: &ast::OneSelect, output: bool) -> Result<TypedQuery> {
         let mut q = TypedQuery::default();
         match select {
-            ast::OneSelect::Values(_) => return Err(Unsupported::Node("VALUES").into()),
+            ast::OneSelect::Values(rows) => {
+                let mut level = self.clone();
+                level.expr_context = ExprContext::Values;
+                let mut columns = Vec::new();
+                for (i, raw) in rows.iter().enumerate() {
+                    let row = level.expression_list(raw)?;
+                    if i == 0 {
+                        columns.resize_with(row.len(), Vec::new);
+                    } else if row.len() != columns.len() {
+                        return Err(reject("42601", "VALUES width"));
+                    }
+                    for (col, e) in columns.iter_mut().zip(row) {
+                        col.push(e)
+                    }
+                }
+                for column in columns {
+                    q.targets.push(self.merge(column, "values")?);
+                    q.names.push(format!("column{}", q.targets.len()));
+                }
+            }
             ast::OneSelect::Select {
                 from,
                 columns,
@@ -223,6 +242,29 @@ impl Typer<'_> {
         let e = level.typed(e)?;
         e.check_scalar("predicate")?;
         self.boolean(e)
+    }
+
+    fn merge(&self, values: Vec<TypedExpr>, kind: &'static str) -> Result<TypedExpr> {
+        let common = self.common(&values, kind)?;
+        let mut items = Vec::with_capacity(values.len());
+        for value in values {
+            // transformSetOperationTree leaves unknown expressions alone
+            // unless they are constants or parameters. Only the set output
+            // acquires the common type in that case.
+            if matches!(kind, "UNION" | "INTERSECT" | "EXCEPT")
+                && value.oid() == UNKNOWNOID
+                && !matches!(value.kind, Kind::Constant(_) | Kind::Parameter(_))
+            {
+                items.push(value);
+            } else {
+                items.push(self.convert_common(value, common, kind)?);
+            }
+        }
+        let node = match kind {
+            "UNION" | "INTERSECT" | "EXCEPT" => "set operation",
+            _ => kind,
+        };
+        self.construct(node, common, items)
     }
 
     fn bind_from(&mut self, from: &ast::FromClause, clauses: &mut Vec<TypedExpr>) -> Result<()> {

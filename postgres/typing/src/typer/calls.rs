@@ -243,6 +243,19 @@ impl Typer<'_> {
             children,
             targets.into_iter().map(|t| t as u32).collect(),
         )?;
+        // Check placement at the call. An error in the enclosing operator
+        // must not hide a forbidden call in a VALUES row.
+        if matches!(self.expr_context, ExprContext::Values) {
+            if window {
+                return Err(reject("42P20", "window in VALUES"));
+            }
+            if aggregate && aggregate_level == 0 {
+                return Err(reject("42803", "aggregate in VALUES"));
+            }
+            if self.expr_context == ExprContext::Values && set {
+                return Err(reject("0A000", "set in VALUES"));
+            }
+        }
         Ok(call)
     }
 
