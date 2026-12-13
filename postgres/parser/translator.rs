@@ -145,6 +145,9 @@ pub struct PostgreSQLTranslator {
     parameter_types: Vec<ast::Type>,
 }
 
+/// pg_proc.oid of pg_catalog.pg_typeof(any).
+pub const PG_TYPEOF_OID: u32 = 1619;
+
 impl PostgreSQLTranslator {
     /// Applies the decisions made for the same expression in the parsed query.
     pub fn with_lowering(

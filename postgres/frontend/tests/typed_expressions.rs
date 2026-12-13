@@ -411,6 +411,68 @@ fn prepared_expression_types() {
 }
 
 #[test]
+fn pg_typeof_reads_the_argument_type() {
+    let conn = connect();
+    conn.execute("INSERT INTO t VALUES (NULL)").unwrap();
+    for (sql, oid) in [
+        ("SELECT pg_typeof(NULL)", 705),
+        ("SELECT pg_typeof('abc')", 705),
+        ("SELECT pg_typeof(n) FROM t", 23),
+        ("SELECT pg_typeof(NULL + 1)", 23),
+        ("SELECT pg_typeof(1.25)", 1700),
+        ("SELECT pg_catalog.pg_typeof(ARRAY[1,2])", 1007),
+        ("SELECT pg_typeof(pg_typeof(true))", 2206),
+        ("SELECT pg_typeof(count(*)) FROM t", 20),
+        ("SELECT pg_typeof((SELECT 'a'))", 25),
+    ] {
+        let mut stmt = conn
+            .prepare(sql)
+            .unwrap_or_else(|err| panic!("{sql}: {err}"));
+        assert_eq!(
+            stmt.run_collect_rows().unwrap()[0][0].as_int(),
+            Some(oid),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn pg_typeof_checks_and_evaluates_its_argument() {
+    let conn = connect();
+    for (sql, state) in [
+        ("SELECT pg_typeof()", "42883"),
+        ("SELECT pg_typeof(1, 2)", "42883"),
+        ("SELECT pg_typeof($1)", "42P18"),
+        ("SELECT pg_typeof(1 / 0)", "22012"),
+    ] {
+        assert_eq!(conn.execute(sql).expect_err(sql).sqlstate, state, "{sql}");
+    }
+}
+
+#[test]
+fn session_types_use_the_local_catalog() {
+    let conn = connect();
+    conn.execute("CREATE DOMAIN posint AS int").unwrap();
+    conn.execute("CREATE TYPE mood AS ENUM ('happy')").unwrap();
+    conn.execute("CREATE TABLE local_types(x posint, y mood, z mood[])")
+        .unwrap();
+    conn.execute("INSERT INTO local_types VALUES (NULL, NULL, '{happy}')")
+        .unwrap();
+    let mut stmt = conn
+        .prepare("SELECT x, y, z, pg_typeof(x), pg_typeof(y), pg_typeof(z) FROM local_types")
+        .unwrap();
+    let rows = stmt.run_collect_rows().unwrap();
+    for (index, name) in ["posint", "mood", "_mood"].iter().enumerate() {
+        let mut lookup = conn
+            .prepare(format!("SELECT oid FROM pg_type WHERE typname = '{name}'"))
+            .unwrap();
+        let oid = lookup.run_collect_rows().unwrap()[0][0].as_int().unwrap();
+        assert_eq!(i64::from(stmt.result_type(index).unwrap().id.0), oid);
+        assert_eq!(rows[0][index + 3].as_int(), Some(oid));
+    }
+}
+
+#[test]
 fn catalog_star_matches_named_columns() {
     let conn = connect();
     for table in [
@@ -498,14 +560,18 @@ fn string_constants_use_the_target_input_during_prepare() {
         ("NULL::uuid", Ok(2950)),
         ("$1::uuid", Ok(2950)),
     ] {
-        let (expr, want) = (literal, expected);
-        let sql = format!("SELECT {expr}");
-        let got = conn
-            .prepare(&sql)
-            .map(|s| s.result_type(0).unwrap().id.0)
-            .map_err(|e| e.sqlstate);
-        if got != want {
-            failures.push(format!("{sql} expected {want:?}, got {got:?}"));
+        for (expr, want) in [
+            (literal.to_owned(), expected),
+            (format!("pg_typeof({literal})"), expected.map(|_| 2206)),
+        ] {
+            let sql = format!("SELECT {expr}");
+            let got = conn
+                .prepare(&sql)
+                .map(|s| s.result_type(0).unwrap().id.0)
+                .map_err(|e| e.sqlstate);
+            if got != want {
+                failures.push(format!("{sql} expected {want:?}, got {got:?}"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

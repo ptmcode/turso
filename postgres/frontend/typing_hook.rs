@@ -105,6 +105,7 @@ fn lower(
     binding: &Binding,
 ) -> std::result::Result<ast::Expr, ParseError> {
     use ast::Expr;
+    use turso_pg_parser::translator::PG_TYPEOF_OID;
     use turso_pg_typing::Kind;
     match (&binding.kind, &mut expr) {
         (Kind::Constant(_), Expr::Literal(ast::Literal::String(_)))
@@ -168,6 +169,28 @@ fn lower(
             coerce_arguments(conn, args, binding)?;
             schema_expr.result = Some(binding.result);
             schema_expr.lowered = true;
+        }
+        (
+            Kind::Function {
+                oid: PG_TYPEOF_OID, ..
+            },
+            Expr::FunctionCall { args, .. },
+        ) => {
+            // Evaluate the operand even when it is NULL. A value alone does not identify its type.
+            let ty = binding.inputs[0].id;
+            args.push(Box::new(Expr::TypedConst {
+                value: ast::Literal::Numeric(ty.0.to_string()),
+                ty: ast::DialectType {
+                    id: ast::TypeId(26),
+                    modifier: ast::TypeMod::NONE,
+                },
+            }));
+            return Ok(Expr::TypedCall {
+                function: ast::FunctionId(PG_TYPEOF_OID),
+                args: std::mem::take(args),
+                result: binding.result.id,
+                comparison: None,
+            });
         }
         (
             Kind::Function { oid, .. },

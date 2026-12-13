@@ -560,6 +560,22 @@ Extension loading must be enabled on the database connection. See the [Extension
 - [Data Types](/docs/sql-reference/data-types) for storage classes and type affinity
 - [SELECT](/docs/sql-reference/statements/select) for using functions in queries
 
+## PostgreSQL type information
+
+### pg_typeof(expression)
+
+The PostgreSQL frontend returns the type of the argument as a `regtype`.
+The type comes from query analysis and stays the same when the value is NULL.
+A string literal or NULL without a type has type `unknown` here. In a SELECT
+result column, PostgreSQL converts such a literal to `text`.
+
+```sql
+SELECT pg_typeof(NULL);                 -- unknown
+SELECT pg_typeof(NULL::integer);        -- integer
+SELECT pg_typeof(ARRAY[1, 2]);           -- integer[]
+SELECT pg_typeof((SELECT 'example'));   -- text
+```
+
 ## PostgreSQL session functions
 
 ### current_schemas(include_implicit)
