@@ -215,13 +215,7 @@ fn binary_type(
         | Operator::Divide
         | Operator::Modulus => {
             let types = [typer.type_of(lhs), typer.type_of(rhs)];
-            custom_operator_type(expr, &types, typer).unwrap_or_else(|| {
-                let [lhs_type, rhs_type] = types;
-                arithmetic_type(
-                    &sqlite_operand_type(lhs_type),
-                    &sqlite_operand_type(rhs_type),
-                )
-            })
+            custom_operator_type(expr, &types, typer).unwrap_or(ExprType::NotKnownYet)
         }
         Operator::BitwiseAnd | Operator::BitwiseOr | Operator::LeftShift | Operator::RightShift => {
             custom_operator_type(expr, &[typer.type_of(lhs), typer.type_of(rhs)], typer)
@@ -682,71 +676,6 @@ fn call_result_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
             params: Vec::new(),
         },
         None => cast_type(type_name, schema),
-    }
-}
-
-/// The result of SQLite's arithmetic: `INTEGER + INTEGER` is an integer, an
-/// integer or real mixed with a real is a real, and any other mix of built-in
-/// values is some number. With an array, a row value or an unknown value on
-/// either side the result is unknown. Otherwise, with a value whose type is
-/// not known yet on either side, the result's type is not known yet either.
-fn arithmetic_type(lhs: &ExprType, rhs: &ExprType) -> ExprType {
-    use BuiltinType::{Integer, Numeric, Real};
-    let is_custom_or_decimal = |ty: &ExprType| {
-        matches!(
-            ty,
-            ExprType::Custom { .. } | ExprType::Builtin(BuiltinType::Decimal)
-        )
-    };
-    assert!(
-        !is_custom_or_decimal(lhs) && !is_custom_or_decimal(rhs),
-        "operands of SQLite arithmetic must be typed as SQLite sees them first"
-    );
-    let has_no_number_type = |ty: &ExprType| {
-        matches!(
-            ty,
-            ExprType::Array { .. }
-                | ExprType::RowValue
-                | ExprType::Record { .. }
-                | ExprType::Unknown
-        )
-    };
-    if has_no_number_type(lhs) || has_no_number_type(rhs) {
-        return ExprType::Unknown;
-    }
-    if matches!(lhs, ExprType::NotKnownYet) || matches!(rhs, ExprType::NotKnownYet) {
-        return ExprType::NotKnownYet;
-    }
-    ExprType::Builtin(match (lhs, rhs) {
-        (ExprType::Builtin(Integer), ExprType::Builtin(Integer)) => Integer,
-        (ExprType::Builtin(Integer | Real), ExprType::Builtin(Integer | Real)) => Real,
-        _ => Numeric,
-    })
-}
-
-/// The type an operand has for SQLite's own arithmetic. A custom value that no
-/// function of its type runs goes to SQLite's operator as the kind of value its
-/// type stores: `smallint * 2` is an integer. A decimal written in the
-/// statement is a REAL to SQLite.
-fn sqlite_operand_type(ty: ExprType) -> ExprType {
-    operand_type(ty, stored_type)
-}
-
-/// The type an operand has for SQLite's own arithmetic, where `custom_type`
-/// gives the type of a custom value.
-fn operand_type(ty: ExprType, custom_type: impl FnOnce(&TypeDef) -> ExprType) -> ExprType {
-    match &ty {
-        ExprType::Custom { type_def, .. } => custom_type(type_def),
-        ExprType::Builtin(BuiltinType::Decimal) => ExprType::Builtin(BuiltinType::Real),
-        ExprType::Builtin(BuiltinType::Boolean) => ExprType::Builtin(BuiltinType::Integer),
-        ExprType::Builtin(_)
-        | ExprType::Array { .. }
-        | ExprType::Untyped
-        | ExprType::Null
-        | ExprType::Unknown
-        | ExprType::NotKnownYet
-        | ExprType::RowValue
-        | ExprType::Record { .. } => ty,
     }
 }
 
