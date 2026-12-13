@@ -3318,6 +3318,13 @@ pub(crate) fn custom_type(schema: &Schema, oid: i64) -> Option<(&TypeDef, bool)>
     matches.next().is_none().then_some(found)
 }
 
+pub(crate) fn stored_type_oid(schema: &Schema, name: &str) -> Option<i64> {
+    match schema.get_type_def_unchecked(name) {
+        Some(td) if !td.is_builtin => Some(user_type_oid(td.stored_name())),
+        _ => pg_type_oid(name),
+    }
+}
+
 /// Whether the search path reaches `type_def` before any other type of its name.
 fn type_is_visible(conn: &Connection, type_def: &TypeDef) -> bool {
     let found = crate::pg_type::resolve_type(conn, None, type_def.display_name());
@@ -3446,7 +3453,7 @@ impl SnapshotRows for PgTypeTable {
 }
 
 /// The oid of the schema that has the type.
-fn type_namespace_oid(type_def: &TypeDef) -> i64 {
+pub(crate) fn type_namespace_oid(type_def: &TypeDef) -> i64 {
     namespace_oid(user_type_namespace(type_def))
 }
 

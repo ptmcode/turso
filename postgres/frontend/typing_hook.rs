@@ -1,9 +1,10 @@
 //! `DialectTyping::type_expr` for PostgreSQL.
 
+use crate::catalog::{user_array_type_oid, user_type_oid};
 use std::sync::Arc;
 use turso_core::{ast, walk_expr_mut, Connection, Result, WalkControl};
 use turso_pg_typing::resolve::Catalog as ResolverCatalog;
-use turso_pg_typing::resolve::ProcRow;
+use turso_pg_typing::resolve::{catalog::Subscript, ProcRow, TypeKind, TypeRow};
 use turso_pg_typing::{Builtins, Catalog, Error};
 
 use crate::catalog::TypingMode;
@@ -132,6 +133,36 @@ impl Catalog for SessionCatalog<'_> {
         })
     }
 
+    fn type_oid(&self, name: &str) -> Option<u32> {
+        self.path
+            .iter()
+            .find_map(|&ns| self.qualified_type(ns, name))
+    }
+
+    fn qualified_type(&self, namespace: i64, name: &str) -> Option<u32> {
+        Builtins.qualified_type(namespace, name).or_else(|| {
+            self.conn
+                .current_schema()
+                .type_registry()
+                .user_types()
+                .find_map(|(_, td)| {
+                    if crate::catalog::type_namespace_oid(td) != namespace {
+                        return None;
+                    }
+                    let oid = user_type_oid(td.stored_name());
+                    if td.display_name() == name {
+                        oid.try_into().ok()
+                    } else if (td.is_domain || td.enum_values().is_some())
+                        && name.strip_prefix('_') == Some(td.display_name())
+                    {
+                        user_array_type_oid(oid).try_into().ok()
+                    } else {
+                        None
+                    }
+                })
+        })
+    }
+
     fn function(&self, oid: u32) -> Option<turso_pg_typing::FunctionRow> {
         Builtins.function(oid).or_else(|| {
             let (_, row) = self
@@ -148,6 +179,75 @@ impl Catalog for SessionCatalog<'_> {
 
 #[turso_macros::delegate(to = Builtins)]
 impl ResolverCatalog for SessionCatalog<'_> {
+    fn pg_type_oid(&self, name: &str) -> Option<i64> {
+        self.type_oid(name).map(i64::from)
+    }
+
+    fn pg_type(&self, oid: i64) -> Option<TypeRow> {
+        if let Some(row) = Builtins.pg_type(oid) {
+            return Some(row);
+        }
+        let schema = self.conn.current_schema();
+        let (td, is_array) = crate::catalog::custom_type(&schema, oid)?;
+        let element = user_type_oid(td.stored_name());
+        if td.is_domain && !is_array {
+            let base = crate::catalog::stored_type_oid(&schema, td.base())?;
+            let row = self.pg_type(base)?;
+            // FIXME(pg-catalog): domain_in accepts NULL. Read proisstrict
+            // from the domain's input function when pg_type links it.
+            return Some(TypeRow {
+                base,
+                kind: TypeKind::Domain,
+                category: row.category,
+                collation: row.collation,
+                is_preferred: false,
+                input_strict: false,
+                subscript: Subscript::None,
+                array_element: 0,
+                array_type: user_array_type_oid(element),
+            });
+        }
+        if !td.is_domain {
+            td.enum_values()?;
+        }
+        let array = user_array_type_oid(element);
+        // FIXME(pg-catalog): enum_in and array_in are strict. Read
+        // their pg_proc rows when the local catalog exposes them.
+        Some(TypeRow {
+            base: 0,
+            collation: if is_array {
+                self.pg_type(element)?.collation
+            } else {
+                0
+            },
+            is_preferred: false,
+            input_strict: true,
+            kind: if is_array {
+                TypeKind::Base
+            } else {
+                TypeKind::Enum
+            },
+            category: if is_array { 'A' } else { 'E' },
+            subscript: if is_array {
+                Subscript::Array
+            } else {
+                Subscript::None
+            },
+            array_element: if is_array { element } else { 0 },
+            array_type: if is_array { 0 } else { array },
+        })
+    }
+
+    fn format_type_name(&self, oid: i64) -> String {
+        if let Some(name) = crate::catalog::custom_type_name(self.conn, oid) {
+            return name;
+        }
+        if let Some(row) = Builtins.pg_type(oid).filter(|row| row.array_element != 0) {
+            return format!("{}[]", PgCatalog.format_type_name(row.array_element));
+        }
+        PgCatalog.format_type_name(oid)
+    }
+
     fn pg_proc(&self, name: &str) -> Vec<ProcRow<'_>> {
         let mut rows = Builtins.pg_proc(name);
         rows.extend(
