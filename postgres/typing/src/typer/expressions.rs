@@ -1,6 +1,7 @@
 // PostgreSQL 18.6 parse_expr.c and parse_node.c. See licenses/postgres-license.md.
 use super::*;
 use ast::Operator as Op;
+use turso_pg_parser::translator::analysis::SqlValueFunctionOp::*;
 
 impl Typer<'_> {
     // Only source expressions have a position. Generated nodes have no
@@ -230,6 +231,19 @@ impl Typer<'_> {
                 16,
                 vec![self.boolean(self.typed(&args[0])?)?],
             ),
+            Some(Syntax::SqlValue(op, precision)) => {
+                let oid = match op {
+                    SvfopCurrentDate => 1082,
+                    SvfopCurrentTime | SvfopCurrentTimeN => 1266,
+                    SvfopCurrentTimestamp | SvfopCurrentTimestampN => 1184,
+                    SvfopLocaltime | SvfopLocaltimeN => 1083,
+                    SvfopLocaltimestamp | SvfopLocaltimestampN => 1114,
+                    _ => 19,
+                };
+                Ok(self
+                    .construct("SQL value", oid, vec![])?
+                    .with_modifier((*precision).min(6)))
+            }
             _ => Err(Unsupported::Call.into()),
         }
     }
