@@ -279,6 +279,89 @@ impl<'a> SessionCatalog<'a> {
                     ..Default::default()
                 }));
             }
+            let view = self.conn.with_schema(ns.database_id(), |s| {
+                let select = if let Some(mv) = s.get_materialized_view(id, name) {
+                    mv.lock().select_stmt.clone()
+                } else {
+                    s.get_view(id, name)?.select_stmt.clone()
+                };
+                let refs = s
+                    .referenced_tables_of(id, &select)
+                    .into_iter()
+                    .map(|(ns, table)| {
+                        let schema = if crate::catalog::is_catalog_relation_name(&table)
+                            && !s.has_table(ns, &table)
+                        {
+                            Some("pg_catalog".to_string())
+                        } else {
+                            s.namespace_name(ns).map(String::from)
+                        };
+                        (schema, table)
+                    })
+                    .collect::<Vec<_>>();
+                let names = s
+                    .get_table(id, name)
+                    .map(|t| {
+                        t.columns()
+                            .iter()
+                            .map(|c| c.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .or_else(|| {
+                        s.get_view(id, name)
+                            .map(|v| v.columns.iter().map(|c| c.name.clone()).collect())
+                    });
+                Some((select, refs, names))
+            });
+            if let Some((select, refs, names)) = view {
+                let source = turso_pg_parser::translator::analysis::ParsedStatement {
+                    stmt: ast::Stmt::Select(select),
+                    syntax: vec![],
+                    relations: refs,
+                };
+                let key = (crate::namespace::namespace_oid(id), name.to_string());
+                if views.contains(&key) {
+                    return Err(crate::error::not_supported(format!(
+                        "recursive view {name}"
+                    )));
+                }
+                views.push(key);
+                let relations = self.relations(&source.relations, views)?;
+                views.pop();
+                let analysis = turso_pg_typing::analyze(
+                    &source,
+                    self,
+                    turso_pg_typing::Inputs {
+                        relations: &relations,
+                        read_literal: Some(&|oid, text| self.read_literal(oid, text)),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| {
+                    crate::error::not_supported(format!("view {name} analysis ({e:?})"))
+                })?;
+                let columns = analysis
+                    .query
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| Column {
+                        name: names
+                            .as_ref()
+                            .and_then(|n| n.get(i))
+                            .and_then(Clone::clone)
+                            .unwrap_or_else(|| analysis.query.names[i].clone()),
+                        ty: e.ty,
+                        collation: e.collation,
+                    })
+                    .collect();
+                return Ok(Some(Relation {
+                    namespace: crate::namespace::namespace_oid(id),
+                    name: name.to_owned(),
+                    columns,
+                    ..Default::default()
+                }));
+            }
             let table = self
                 .conn
                 .with_schema(ns.database_id(), |s| s.get_table(id, name));
