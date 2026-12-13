@@ -127,19 +127,6 @@ impl Catalog for Builtins {
             .map(|row| row.oid)
     }
 
-    fn operator(&self, name: &str, left: Option<u32>, right: u32) -> Option<OperatorRow> {
-        PG_OPERATOR
-            .iter()
-            .find(|row| {
-                row.oprname == name && row.oprleft == left.unwrap_or(0) && row.oprright == right
-            })
-            .map(|row| OperatorRow {
-                oid: row.oid,
-                function: row.oprcode,
-                result: row.oprresult,
-            })
-    }
-
     fn cast(&self, source: u32, target: u32) -> Option<CastRow> {
         PG_CAST
             .iter()
@@ -149,10 +136,6 @@ impl Catalog for Builtins {
                 method: row.castmethod,
                 context: row.castcontext,
             })
-    }
-
-    fn type_category(&self, oid: u32) -> Option<(char, bool)> {
-        PgType::by_oid(oid).map(|row| (row.typcategory, row.typispreferred))
     }
 
     fn function(&self, oid: u32) -> Option<FunctionRow> {

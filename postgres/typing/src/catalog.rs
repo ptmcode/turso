@@ -27,16 +27,8 @@ pub trait Catalog: resolve::Catalog {
     /// The oid of the type that the written type name `name` stands for.
     fn type_oid(&self, name: &str) -> Option<u32>;
 
-    /// The pg_operator row of operator `name` with these operand types. `left`
-    /// is None for a prefix operator.
-    fn operator(&self, name: &str, left: Option<u32>, right: u32) -> Option<OperatorRow>;
-
     /// The pg_cast row from `source` to `target`.
     fn cast(&self, source: u32, target: u32) -> Option<CastRow>;
-
-    /// The category of pg_type row `oid` (typcategory), and whether it is the
-    /// preferred type of its category (typispreferred).
-    fn type_category(&self, oid: u32) -> Option<(char, bool)>;
 
     /// The pg_proc row `oid`.
     fn function(&self, oid: u32) -> Option<FunctionRow>;
