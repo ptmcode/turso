@@ -21,6 +21,8 @@ pub trait Catalog: resolve::Catalog {
     fn returns_set(&self, function: u32) -> bool;
     /// OUT, INOUT and TABLE parameters in declaration order.
     fn output_parameters(&self, function: u32) -> Vec<(String, u32)>;
+    /// Aggregate kind and number of direct arguments.
+    fn aggregate(&self, function: u32) -> Option<(char, usize)>;
 
     /// The oid of the type that the written type name `name` stands for.
     fn type_oid(&self, name: &str) -> Option<u32>;

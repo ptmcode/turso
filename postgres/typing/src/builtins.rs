@@ -112,6 +112,10 @@ impl Catalog for Builtins {
             .map(|(i, (&oid, _))| (row.proargnames.map_or("", |names| names[i]).into(), oid))
             .collect()
     }
+    fn aggregate(&self, function: u32) -> Option<(char, usize)> {
+        turso_pg_catalog::PgAggregate::by_aggfnoid(function)
+            .map(|a| (a.aggkind, a.aggnumdirectargs as usize))
+    }
 
     fn type_oid(&self, name: &str) -> Option<u32> {
         PG_TYPE
