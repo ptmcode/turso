@@ -6,7 +6,11 @@ use crate::{
     resolve::{self, catalog::*, ResolveError},
     Catalog, Coercion, Error, Unsupported,
 };
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, TypingContext};
 use turso_pg_parser::translator::analysis::Syntax;
 
@@ -220,7 +224,9 @@ pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> R
     for table in level.relations {
         level.bind(table.clone())?;
     }
-    level.typed(expr)
+    let value = level.typed(expr)?;
+    level.check_sort_collations()?;
+    Ok(value)
 }
 
 #[derive(Clone)]
@@ -233,6 +239,8 @@ struct Typer<'a> {
     params: &'a RefCell<BTreeMap<u32, u32>>,
     bindings: &'a RefCell<BTreeMap<i32, Binding>>,
     scopes: Vec<query::Scope>,
+    // Share deferred sort errors with expressions at this query level.
+    sort_conflict: Rc<Cell<bool>>,
 }
 impl<'a> Typer<'a> {
     fn new(
@@ -258,6 +266,7 @@ impl<'a> Typer<'a> {
             params,
             bindings,
             scopes: vec![],
+            sort_conflict: Rc::default(),
         }
     }
     fn node(&self, kind: Kind, oid: i64, children: Vec<TypedExpr>) -> Result<TypedExpr> {
