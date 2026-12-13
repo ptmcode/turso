@@ -49,6 +49,81 @@ impl TypedExpr {
 }
 
 impl Typer<'_> {
+    pub(super) fn query(&self, select: &ast::Select, output: bool) -> Result<TypedQuery> {
+        let (mut level, clauses) = self.enter(&select.with)?;
+        if !select.order_by.is_empty() || select.limit.is_some() {
+            return Err(Unsupported::Node("sort or limit").into());
+        }
+        let mut q = level.one_select(
+            &select.body.select,
+            output && select.body.compounds.is_empty(),
+        )?;
+        if !select.body.compounds.is_empty() {
+            return Err(Unsupported::Node("set operation").into());
+        }
+        q.clauses.extend(clauses);
+        level.finish_select(&select.body.select, &mut q)?;
+        if output {
+            q.targets = q
+                .targets
+                .into_iter()
+                .map(|e| self.output(e))
+                .collect::<Result<_>>()?;
+        }
+        // expandRecordVariable needs the source field types after the
+        // subquery scope has gone away. RECORDOID alone has no descriptor.
+        for (index, target) in q.targets.iter().enumerate() {
+            if target.oid() == RECORDOID {
+                if let Some(fields) = level.row_columns(target) {
+                    q.record_fields.insert(index, fields);
+                }
+            }
+        }
+        Ok(q)
+    }
+
+    fn enter(&self, with: &Option<ast::With>) -> Result<(Self, Vec<TypedExpr>)> {
+        let mut level = self.clone();
+        level.windows = RefCell::default();
+        level.sort_conflict = Rc::default();
+        level.expr_context = ExprContext::Ordinary;
+        level.scopes.push(Scope::default());
+        if with.is_some() {
+            return Err(Unsupported::Node("WITH").into());
+        }
+        Ok((level, vec![]))
+    }
+
+    fn one_select(&mut self, select: &ast::OneSelect, output: bool) -> Result<TypedQuery> {
+        let mut q = TypedQuery::default();
+        match select {
+            ast::OneSelect::Values(_) => return Err(Unsupported::Node("VALUES").into()),
+            ast::OneSelect::Select {
+                from,
+                columns,
+                where_clause,
+                group_by,
+                distinctness,
+                ..
+            } => {
+                if let Some(from) = from {
+                    self.bind_from(from, &mut q.clauses)?
+                }
+                if distinctness.is_some() {
+                    return Err(Unsupported::Node("DISTINCT").into());
+                }
+                if group_by.is_some() {
+                    return Err(Unsupported::Node("GROUP BY").into());
+                }
+                self.targets(columns, &mut q, output)?;
+                if let Some(e) = where_clause {
+                    q.clauses.push(self.predicate(e)?)
+                }
+            }
+        }
+        Ok(q)
+    }
+
     fn predicate(&self, e: &Expr) -> Result<TypedExpr> {
         let mut level = self.clone();
         level.expr_context = ExprContext::Predicate;
@@ -475,8 +550,8 @@ impl Typer<'_> {
                     ),
                 )
             })
-    }}
-
+    }
+}
 pub(super) fn aggregate_at(e: &TypedExpr, level: usize) -> bool {
     if matches!(e.kind, Kind::Function { aggregate: true, window: false, aggregate_level, .. } | Kind::Grouping { aggregate_level } if aggregate_level == level)
     {
@@ -486,6 +561,77 @@ pub(super) fn aggregate_at(e: &TypedExpr, level: usize) -> bool {
     e.children.iter().any(|c| aggregate_at(c, inner))
 }
 impl Typer<'_> {
+    fn targets(
+        &self,
+        columns: &[ast::ResultColumn],
+        query: &mut TypedQuery,
+        output: bool,
+    ) -> Result<()> {
+        for col in columns {
+            match col {
+                ast::ResultColumn::Expr(e, alias) => {
+                    if let Some(fields) = self.expand_row(e)? {
+                        for (name, value) in fields {
+                            query.names.push(name);
+                            query.targets.push(value);
+                        }
+                        continue;
+                    }
+                    let name = alias
+                        .as_ref()
+                        .filter(|a| !matches!(a, ast::As::ImplicitColumnName(_)))
+                        .map(|a| a.name().as_str())
+                        .unwrap_or_else(|| self.output_name(e));
+                    query.names.push(name.into());
+                    let mut value = self.typed(e)?;
+                    // After an unknown output becomes text, its parent sees a
+                    // typed column even if the planner flattens the subquery.
+                    if output && value.oid() == UNKNOWNOID && self.scopes.len() > 1 {
+                        if let Expr::FunctionCall { name, .. } = e.as_ref() {
+                            if let Some(Syntax::Literal(location)) =
+                                Syntax::lookup(self.syntax, name.as_str())
+                            {
+                                value = self.record(*location, self.output(value)?);
+                            }
+                        }
+                    }
+                    query.targets.push(value);
+                }
+                ast::ResultColumn::Star | ast::ResultColumn::TableStar(_) => {
+                    let before = query.targets.len();
+                    let scope = self.scopes.last().unwrap();
+                    if matches!(col, ast::ResultColumn::Star) {
+                        for (name, value) in &scope.columns {
+                            query.names.push(name.clone());
+                            query.targets.push(value.clone());
+                        }
+                    } else {
+                        for (index, r) in scope.tables.iter().enumerate() {
+                            if matches!(col,ast::ResultColumn::TableStar(n) if n.as_str()!=r.name) {
+                                continue;
+                            }
+                            for (column, c) in r.columns.iter().enumerate() {
+                                query.targets.push(self.bound_column(c, 0, index, column)?);
+                                query.names.push(c.name.clone());
+                            }
+                        }
+                    }
+                    if before == query.targets.len() {
+                        return Err(reject(
+                            if matches!(col, ast::ResultColumn::Star) {
+                                "42601"
+                            } else {
+                                "42P01"
+                            },
+                            "star expansion",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn expression_list(&self, items: &[Box<Expr>]) -> Result<Vec<TypedExpr>> {
         let mut result = vec![];
         for item in items {
@@ -532,5 +678,32 @@ impl Typer<'_> {
             }
         }
         Ok(Some(fields))
+    }
+
+    fn output_name<'b>(&'b self, e: &'b Expr) -> &'b str {
+        match e {
+            Expr::Id(n) | Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n) => n.as_str(),
+            Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
+                match Syntax::lookup(self.syntax, name.as_str()) {
+                    Some(Syntax::Function { name, .. }) => name.last().unwrap(),
+                    Some(Syntax::Array(_)) => "array",
+                    Some(Syntax::Field(name)) => name,
+                    Some(Syntax::Row) => "row",
+                    Some(Syntax::Grouping) => "grouping",
+                    Some(Syntax::Json(j)) => j.kind.label(),
+                    Some(_) => "?column?",
+                    None => match name.as_str() {
+                        "COALESCE" => "coalesce",
+                        "NULLIF" => "nullif",
+                        "__pg_least" => "least",
+                        "__pg_greatest" => "greatest",
+                        n => n,
+                    },
+                }
+            }
+            Expr::Case { .. } => "case",
+            Expr::Array { .. } => "array",
+            _ => "?column?",
+        }
     }
 }

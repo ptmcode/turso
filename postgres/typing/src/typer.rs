@@ -12,7 +12,7 @@ use std::{
     rc::Rc,
 };
 use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, TypingContext};
-use turso_pg_parser::translator::analysis::Syntax;
+use turso_pg_parser::translator::analysis::{ParsedStatement, Syntax};
 
 mod calls;
 mod constructors;
@@ -191,6 +191,10 @@ impl TypedExpr {
         }
         Ok(())
     }
+    fn inconsistent_param(&self, params: &BTreeMap<u32, u32>) -> bool {
+        matches!(self.kind,Kind::Parameter(i) if params.get(&i)!=Some(&self.ty.id.0))
+            || self.children.iter().any(|e| e.inconsistent_param(params))
+    }
     fn oid(&self) -> i64 {
         i64::from(self.ty.id.0)
     }
@@ -220,6 +224,47 @@ impl TypedExpr {
         self.ty.modifier = TypeMod(modifier);
         self
     }
+}
+
+/// Analyze an entire translated statement. No engine registry is needed.
+pub fn analyze(
+    parsed: &ParsedStatement,
+    catalog: &dyn Catalog,
+    inputs: Inputs<'_>,
+) -> Result<Analysis> {
+    let params = RefCell::new(BTreeMap::new());
+    let bindings = RefCell::default();
+    let typer = Typer::new(catalog, inputs, &parsed.syntax, &params, &bindings);
+    let ast::Stmt::Select(select) = &parsed.stmt else {
+        return Err(Unsupported::Node("statement").into());
+    };
+    let query = typer.query(select, true)?;
+    // check_variable_parameters runs before PREPARE checks for gaps.
+    if query
+        .targets
+        .iter()
+        .chain(&query.clauses)
+        .chain(&query.group_keys)
+        .any(|e| e.inconsistent_param(&params.borrow()))
+    {
+        return Err(reject("42P08", "inconsistent parameter reference"));
+    }
+    let mut parameters = vec![];
+    for (index, oid) in params.into_inner() {
+        if index as usize != parameters.len() + 1 || oid == UNKNOWNOID as u32 {
+            return Err(reject("42P18", "indeterminate parameter"));
+        }
+        parameters.push(oid);
+    }
+    let analysis = Analysis {
+        bindings: bindings.into_inner(),
+        query,
+        parameters,
+    };
+    analysis
+        .validate(catalog)
+        .map_err(|_| Unsupported::Node("incomplete analysis"))?;
+    Ok(analysis)
 }
 
 /// A bound expression before target-list conversion of unknown literals.
