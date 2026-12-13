@@ -157,3 +157,7 @@ The frontend checks the query against the PostgreSQL catalog before execution.
 For example, a call to the SQLite function `zeroblob` fails with SQLSTATE
 `42883` (undefined function). The frontend reports an error if it cannot
 establish the PostgreSQL type of a result.
+
+The wire protocol reports the local catalog OID for an enum, an enum array,
+or a domain in a result column. OIDs for these types can differ between
+databases.

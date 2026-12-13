@@ -502,7 +502,7 @@ impl ExtendedQueryHandler for TursoPgHandler {
             .parameter_types()
             .iter()
             .copied()
-            .map(wire_type)
+            .map(|oid| wire_type(&stmt, oid))
             .collect::<PgWireResult<Vec<_>>>()?;
         let fields = describe_fields(&stmt, &Format::UnifiedText)?;
         Ok(DescribeStatementResponse::new(param_types, fields))
@@ -657,7 +657,7 @@ fn build_field_info(stmt: &turso_pg::Statement, format: &Format) -> PgWireResult
         .map(|i| {
             let name = stmt.get_column_name(i).into_owned();
             let pg_type = match stmt.result_type(i) {
-                Some(ty) => wire_type(ty.id.0)?,
+                Some(ty) => wire_type(stmt, ty.id.0)?,
                 None => {
                     return Err(wire_error(
                         SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -763,13 +763,25 @@ impl BinaryEncoding {
     }
 }
 
-fn wire_type(oid: u32) -> PgWireResult<Type> {
-    Type::from_oid(oid).ok_or_else(|| {
+fn wire_type(stmt: &turso_pg::Statement, oid: u32) -> PgWireResult<Type> {
+    use postgres_types::Kind;
+    use turso_pg::UserTypeKind;
+
+    if let Some(ty) = Type::from_oid(oid) {
+        return Ok(ty);
+    }
+    let (schema, name, kind) = turso_pg::user_type(stmt.connection(), oid).ok_or_else(|| {
         wire_error(
             SQLSTATE_FEATURE_NOT_SUPPORTED,
             format!("unsupported wire type {oid}"),
         )
-    })
+    })?;
+    let kind = match kind {
+        UserTypeKind::Enum(labels) => Kind::Enum(labels),
+        UserTypeKind::Domain(base) => Kind::Domain(wire_type(stmt, base)?),
+        UserTypeKind::Array(element) => Kind::Array(wire_type(stmt, element)?),
+    };
+    Ok(Type::new(name, oid, kind, schema))
 }
 
 /// Execute a query that returns rows and build a Query response.
@@ -928,7 +940,7 @@ fn bind_portal_parameters(
                 format!("no parameter ${}", i + 1),
             )
         })?;
-        let pg_type = wire_type(*oid)?;
+        let pg_type = wire_type(stmt, *oid)?;
         let value = match bytes {
             None => Value::Null,
             Some(bytes) => {
@@ -2586,6 +2598,24 @@ mod tests {
         for text in ["42", "03.140", "true", "f", "hello"] {
             let value = pg_bytes_to_value(text.as_bytes(), &Type::TEXT, None).unwrap();
             assert_eq!(value, Value::from_text(text));
+        }
+    }
+
+    #[test]
+    fn describe_user_types_by_their_local_oids() {
+        let (_client, conn) = copy_test_client();
+        conn.execute("CREATE TYPE mood AS ENUM ('sad','ok')")
+            .unwrap();
+        conn.execute("CREATE DOMAIN posint AS int").unwrap();
+        conn.execute("CREATE TABLE local_types (m mood, a mood[], x posint)")
+            .unwrap();
+        let stmt = conn.prepare("SELECT * FROM local_types").unwrap();
+        let fields = build_field_info(&stmt, &Format::UnifiedText).unwrap();
+        for (i, name) in ["mood", "_mood", "posint"].iter().enumerate() {
+            let ty = fields[i].datatype();
+            assert_eq!(ty.oid(), stmt.result_type(i).unwrap().id.0);
+            assert_eq!(ty.name(), *name);
+            assert_eq!(ty.schema(), "public");
         }
     }
 
