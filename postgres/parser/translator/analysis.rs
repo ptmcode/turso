@@ -28,6 +28,7 @@ pub enum Syntax {
     Cast(i32, ast::Type),
     Literal(i32),
     ScalarArray(Vec<String>),
+    BooleanTest(pg::BoolTestType),
     NamedArgument(String),
 }
 
@@ -90,6 +91,18 @@ impl PostgreSQLTranslator {
                 exact_name(extract_key_columns(&c.collname)?.join("\0")),
             ),
             Node::AArrayExpr(a) => self.syntax_expr(Syntax::Array(a.location), list(&a.elements)?),
+            Node::NullTest(n) => {
+                let arg = Box::new(operand(&n.arg)?);
+                if n.nulltesttype() == pg::NullTestType::IsNotNull {
+                    Expr::NotNull(arg)
+                } else {
+                    Expr::IsNull(arg)
+                }
+            }
+            Node::BooleanTest(b) => self.syntax_expr(
+                Syntax::BooleanTest(b.booltesttype()),
+                vec![operand(&b.arg)?],
+            ),
             Node::AExpr(a) => match a.kind() {
                 AexprOp | AexprOpAny | AexprOpAll | AexprLike | AexprIlike | AexprSimilar => {
                     let name = extract_key_columns(&a.name)?;
