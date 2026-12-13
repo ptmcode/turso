@@ -115,6 +115,34 @@ impl Typer<'_> {
                 vec![self.typed(e)?],
                 false,
             ),
+            Expr::Binary(l, Op::Is | Op::IsNot, r) => {
+                let l = self.typed(l)?;
+                let r = self.typed(r)?;
+                if [&l, &r].iter().any(|e| {
+                    e.oid() == UNKNOWNOID && matches!(e.kind, Kind::Constant(Literal::Null))
+                }) {
+                    return self.construct("null test", 16, vec![l, r]);
+                }
+                if l.kind == Kind::Row && r.kind == Kind::Row {
+                    if l.children.len() != r.children.len() {
+                        return Err(reject("42601", "distinct row width"));
+                    }
+                    let mut comparisons = vec![];
+                    for (a, b) in l.children.into_iter().zip(r.children) {
+                        let cmp = self.op("=", a, b)?;
+                        if cmp.oid() != 16 {
+                            return Err(reject("42804", "distinct comparison"));
+                        }
+                        comparisons.push(cmp)
+                    }
+                    return self.construct("distinct", 16, comparisons);
+                }
+                let op = self.op("=", l, r)?;
+                if op.oid() != 16 {
+                    return Err(reject("42804", "distinct comparison"));
+                }
+                self.construct("distinct", 16, vec![op])
+            }
             Expr::Binary(l, op, r) => {
                 let symbol = match op {
                     Op::Concat => "||",
