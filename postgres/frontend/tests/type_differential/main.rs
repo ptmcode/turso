@@ -46,7 +46,6 @@ fn result_column_types_agree_with_postgres() {
     println!("column types that tursopg can't create: {dropped:?}");
     pg.query(&generator.create_table_sql(true))
         .expect("the table is created");
-    (generator.row_type, generator.row_array_type) = live_pg::row_types_of_table(&pg);
     tursopg
         .execute(generator.create_table_sql(false))
         .expect("tursopg creates the table");
