@@ -328,6 +328,28 @@ impl Typer<'_> {
                 Ok(self.record(*location, op))
             }
             Some(Syntax::ScalarArray(name)) => self.operator(name, self.list(args)?, true),
+            Some(Syntax::Row) => self.node(Kind::Row, RECORDOID, self.expression_list(args)?),
+            Some(Syntax::ExpandRow) => Err(reject("0A000", "star in scalar expression")),
+            Some(Syntax::Field(name)) => {
+                let row = self.typed(&args[0])?;
+                if let Some(field) = self.project(&row, name)? {
+                    return Ok(field);
+                }
+                let code = if row.oid() == RECORDOID
+                    || self.type_row(row.oid())?.kind == TypeKind::Composite
+                {
+                    "42703"
+                } else {
+                    "42809"
+                };
+                self.function_call(std::slice::from_ref(name), vec![row], Modifiers::default())
+                    .map_err(|err| match err {
+                        Error::Rejected(e) if matches!(e.sqlstate(), "42883" | "42725") => {
+                            reject(code, "field selection")
+                        }
+                        other => other,
+                    })
+            }
             Some(Syntax::Subscripts { slice, dimensions }) => {
                 self.subscript(self.typed(&args[0])?, &args[1..], *slice, *dimensions)
             }
