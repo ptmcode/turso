@@ -85,6 +85,39 @@ impl Typer<'_> {
             collated.ty = target;
             return Ok(collated);
         }
+        // coerce_record_to_complex checks each non-dropped attribute.
+        if from == RECORDOID && self.type_row(to)?.kind == TypeKind::Composite {
+            let relation = self
+                .relations
+                .iter()
+                .find(|r| r.row_type == target.id.0)
+                .ok_or(Unsupported::TypeName)?;
+            let fields = match input.kind {
+                Kind::Row => input.children,
+                Kind::Column {
+                    depth,
+                    relation,
+                    column: usize::MAX,
+                } => {
+                    let table = &self.scopes[self.scopes.len() - 1 - depth].tables[relation];
+                    table
+                        .columns
+                        .iter()
+                        .map(|c| self.column(None, Some(&table.name), &c.name))
+                        .collect::<Result<Vec<_>>>()?
+                }
+                _ => return Err(reject("42846", "record conversion")),
+            };
+            if fields.len() != relation.columns.len() {
+                return Err(reject("42846", "record width"));
+            }
+            let fields = fields
+                .into_iter()
+                .zip(&relation.columns)
+                .map(|(value, column)| self.convert(value, column.ty, context))
+                .collect::<Result<_>>()?;
+            return self.node(Kind::Row, to, fields);
+        }
         if to == INTERNALOID {
             return Err(reject("42846", "internal coercion"));
         }
