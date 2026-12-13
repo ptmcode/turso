@@ -79,7 +79,6 @@ pub enum Reason {
     /// A parameter or the result is of a polymorphic type, such as `anyelement`.
     Polymorphic,
     Defaults,
-    Domain,
     Composite,
     Array,
     /// The call is a cast written as a function call, such as `text(x)`.

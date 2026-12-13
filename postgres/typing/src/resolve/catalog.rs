@@ -44,6 +44,7 @@ pub trait Catalog {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypeRow {
+    pub base: i64,
     pub category: char,
     pub is_preferred: bool,
     pub kind: TypeKind,
@@ -98,7 +99,7 @@ pub fn get_base_type(catalog: &dyn Catalog, typid: i64) -> Result<i64, Reason> {
     if typ_tup.kind != TypeKind::Domain {
         return Ok(typid);
     }
-    Err(Reason::Domain)
+    get_base_type(catalog, typ_tup.base)
 }
 
 pub fn get_type_category_preferred(
@@ -118,9 +119,7 @@ pub fn get_element_type(catalog: &dyn Catalog, typid: i64) -> i64 {
 
 pub fn is_complex(catalog: &dyn Catalog, type_id: i64) -> Result<bool, Reason> {
     let type_tuple = catalog.pg_type(type_id).ok_or(Reason::MissingType)?;
-    if type_tuple.kind == TypeKind::Domain {
-        return Err(Reason::Domain);
-    }
+
     Ok(type_tuple.kind == TypeKind::Composite)
 }
 
