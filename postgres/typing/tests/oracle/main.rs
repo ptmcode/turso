@@ -472,6 +472,10 @@ fn assignments() {
         "UPDATE ty SET z=1",
         "DELETE FROM ty WHERE i=$1 RETURNING *",
         "DELETE FROM ty WHERE i RETURNING 'ok'",
+        "SELECT i FROM ty JOIN ty b USING(i)",
+        "SELECT * FROM ty a JOIN ty b USING(i)",
+        "SELECT lefty.i FROM ty lefty JOIN ty righty ON lefty.i=righty.i",
+        "SELECT (SELECT x.i FROM ty x WHERE x.i=ty.i) FROM ty",
         "WITH x AS (SELECT 2 AS i) UPDATE ty SET i=x.i FROM x RETURNING ty.i",
     ];
     assert_eq!(
