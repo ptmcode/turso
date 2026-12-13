@@ -258,22 +258,21 @@ pub fn coerce(
     if from.id == to.id {
         return Ok(expr);
     }
-    let allowed: &[char] = match context {
-        Coercion::Implicit => &['i'],
-        Coercion::Assignment => &['i', 'a'],
-        Coercion::Explicit => &['i', 'a', 'e'],
-    };
     let row = catalog
-        .cast(from.id.0, to.id.0)
-        .filter(|row| allowed.contains(&row.context))
-        .filter(|row| row.method == 'f')
-        .filter(|row| {
-            catalog
-                .function(row.function)
-                .is_some_and(|f| f.arg_count == 1 && f.result == to.id.0)
-        })
+        .pg_cast(i64::from(from.id.0), i64::from(to.id.0))
+        .filter(|row| context >= row.context)
         .ok_or(Unsupported::Cast)?;
-    call(row.function, vec![expr], to.id.0, None, engine)
+    let resolve::CastMethod::Function(oid) = row.method else {
+        return Err(Unsupported::Cast);
+    };
+    let oid = oid as u32;
+    if !catalog
+        .function(oid)
+        .is_some_and(|f| f.arg_count == 1 && f.result == to.id.0)
+    {
+        return Err(Unsupported::Cast);
+    }
+    call(oid, vec![expr], to.id.0, None, engine)
 }
 
 /// A call of pg_proc row `function`, when the engine runs it. `comparison`

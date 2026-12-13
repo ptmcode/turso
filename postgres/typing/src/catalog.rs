@@ -27,9 +27,6 @@ pub trait Catalog: resolve::Catalog {
     /// The oid of the type that the written type name `name` stands for.
     fn type_oid(&self, name: &str) -> Option<u32>;
 
-    /// The pg_cast row from `source` to `target`.
-    fn cast(&self, source: u32, target: u32) -> Option<CastRow>;
-
     /// The pg_proc row `oid`.
     fn function(&self, oid: u32) -> Option<FunctionRow>;
 
@@ -60,19 +57,6 @@ pub struct OperatorRow {
     pub function: u32,
     /// `oprresult`: the result type.
     pub result: u32,
-}
-
-/// The pg_cast columns the typer reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CastRow {
-    /// `castfunc`: the conversion function, or 0.
-    pub function: u32,
-    /// `castmethod`: `f` for a function, `b` for binary-compatible types, `i`
-    /// for the types' input and output functions.
-    pub method: char,
-    /// `castcontext`: `i` for a cast that runs implicitly, `a` for one that
-    /// runs on assignment, `e` for one that runs only when written.
-    pub context: char,
 }
 
 #[derive(Debug, Clone, Copy)]
