@@ -4,7 +4,7 @@
 //! no state.
 
 mod builtins;
-mod catalog;
+pub mod catalog;
 mod execution;
 pub mod resolve;
 
