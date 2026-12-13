@@ -141,3 +141,7 @@ statements. It does not change how Turso stores values on disk.
 - [CREATE TABLE](/docs/sql-reference/statements/create-table) for column definitions and constraints
 - [Expressions](/docs/sql-reference/expressions) for CAST expressions and type conversions
 - [Compatibility](/docs/sql-reference/compatibility) for differences from SQLite
+
+## PostgreSQL XML type
+
+The PostgreSQL frontend reports SQLSTATE `0A000` (feature not supported) for XML types, XML expressions, and built-in XML functions. For example, both `SELECT XMLPARSE(DOCUMENT '<x/>')` and `SELECT '<'::xml` return this error.
