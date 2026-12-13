@@ -717,6 +717,49 @@ fn definition_expressions() {
     }
 }
 
+#[path = "../../../frontend/tests/type_differential/expressions.rs"]
+mod expressions;
+
+#[test]
+#[ignore = "requires PG_DSN"]
+fn executable_expressions() {
+    let pg = connection(LivePg::connect_from_env());
+    pg.query(&format!("CREATE TEMP {}", expressions::TABLE))
+        .unwrap();
+    pg.query(expressions::ROW).unwrap();
+    let catalog = Snapshot::read(&pg);
+    let seed = std::env::var("SEED")
+        .unwrap_or_else(|_| "42".into())
+        .parse()
+        .unwrap();
+    let cases = std::env::var("GEN_CASES")
+        .unwrap_or_else(|_| "512".into())
+        .parse()
+        .unwrap();
+    let mut rng = generator::Lcg(seed);
+    let mut failed = 0;
+    for index in 0..cases {
+        let case = expressions::generate(&mut rng, index);
+        let (out, arg) = case.reference(&pg);
+        for (sql, expected, child) in [(case.sql(), out, None), (case.probe(), 2206, Some(arg))] {
+            let stmt = PostgreSQLTranslator::new()
+                .translate_for_analysis(&parse(&sql).unwrap())
+                .unwrap();
+            let analysis = analyze(&pg, &catalog, &stmt);
+            let actual = analysis.map(|a| {
+                let expr = &a.query.targets[0];
+                (expr.ty.id.0, child.map(|_| expr.children[0].ty.id.0))
+            });
+            if actual != Ok((expected, child)) {
+                failed += 1;
+                println!("seed={seed} #{index} expected={expected} child={child:?} actual={actual:?} | {sql}");
+            }
+        }
+    }
+    println!("live catalog seed={seed} cases={cases} failed={failed}");
+    assert_eq!(failed, 0);
+}
+
 #[test]
 #[ignore = "requires PG_DSN"]
 fn session_types() {
