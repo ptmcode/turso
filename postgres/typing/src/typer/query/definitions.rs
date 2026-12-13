@@ -37,6 +37,13 @@ impl Typer<'_> {
                     _ => return Err(Unsupported::Node("ALTER TABLE").into()),
                 }
             }
+            Stmt::CreatePolicy(policy) => {
+                level.bind(level.relation(&policy.tbl_name)?)?;
+                for e in policy.using_expr.iter().chain(&policy.check_expr) {
+                    q.clauses.push(level.predicate(e)?);
+                }
+                return Ok(q);
+            }
             _ => return Err(Unsupported::Node("statement").into()),
         };
         // A generated column or CHECK may name a later column.
