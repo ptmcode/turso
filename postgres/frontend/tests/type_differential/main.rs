@@ -114,3 +114,79 @@ fn ask_tursopg(tursopg: &Connection, select: &str) -> Answer {
     assert_eq!(ty, analyzed, "{select}");
     Answer::Type(ty.id.0)
 }
+
+#[test]
+#[ignore = "requires PG_DSN"]
+fn executed_argument_types() {
+    let pg = LivePg::connect_from_env().expect("PG_DSN must name PostgreSQL 18");
+    let run = Run::from_env("type_differential");
+    let conn = create_fixture(&pg);
+    pg.query(expressions::ROW).unwrap();
+    conn.execute(expressions::ROW).unwrap();
+    let mut rng = generator::Lcg(run.seed);
+    let mut distinct = std::collections::BTreeSet::new();
+    let mut failed = 0;
+    let mut matched = 0;
+    for index in 0..run.cases {
+        let case = expressions::generate(&mut rng, index);
+        let sql = case.sql();
+        let probe = case.probe();
+        distinct.insert(sql.clone());
+        let (out, arg) = case.reference(&pg);
+        let check = || -> Result<(), String> {
+            let stmt = conn
+                .prepare(&sql)
+                .map_err(|e| format!("prepare {} {e}", e.sqlstate))?;
+            let ty = stmt.result_type(0).ok_or("missing result type")?;
+            let info = stmt
+                .get_column_type_info(0)
+                .unwrap()
+                .and_then(|c| c.dialect_type);
+            if ty.id.0 != out || info != Some(ty) {
+                return Err(format!("result {ty:?} metadata {info:?}"));
+            }
+            let mut stmt = conn
+                .prepare(&probe)
+                .map_err(|e| format!("probe {} {e}", e.sqlstate))?;
+            if stmt.result_type(0).map(|ty| ty.id.0) != Some(2206) {
+                return Err("pg_typeof must return regtype".into());
+            }
+            let rows = stmt
+                .run_collect_rows()
+                .map_err(|e| format!("execution {} {e}", e.sqlstate))?;
+            if rows.len() != 1 || rows[0][0].as_int() != Some(i64::from(arg)) {
+                return Err(format!("pg_typeof returned {rows:?}"));
+            }
+            Ok(())
+        };
+        match check() {
+            Ok(()) => matched += 1,
+            Err(error) => {
+                failed += 1;
+                println!(
+                    "seed={} #{index} output={out} argument={arg} {error} | {sql}",
+                    run.seed
+                );
+            }
+        }
+    }
+    println!(
+        "executed seed={} cases={} distinct={} matched={matched} failed={failed}",
+        run.seed,
+        run.cases,
+        distinct.len()
+    );
+    assert_eq!(failed, 0);
+}
+
+fn create_fixture(pg: &LivePg) -> Connection {
+    let (_io, db) =
+        turso_pg::open_database(":memory:", None, OpenFlags::default(), DatabaseOpts::new())
+            .unwrap();
+    let conn = Connection::connect(&db).unwrap();
+    pg.query(&format!("CREATE TEMP {}", expressions::TABLE))
+        .unwrap();
+    conn.execute(format!("CREATE {}", expressions::TABLE))
+        .unwrap();
+    conn
+}
