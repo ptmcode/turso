@@ -454,3 +454,87 @@ fn inferred_array_parameters_keep_their_dimensions() {
         assert_eq!(stmt.result_type(1).unwrap().id.0, 1007);
     }
 }
+
+#[test]
+fn a_numeric_operator_cannot_use_a_uuid_operand() {
+    let conn = connect();
+    let sql = "SELECT 1.5 * NULL::uuid";
+    assert_eq!(conn.execute(sql).expect_err(sql).sqlstate, "42883");
+}
+
+#[test]
+fn string_constants_use_the_target_input_during_prepare() {
+    let conn = connect();
+    let mut failures = Vec::new();
+    for (literal, expected) in [
+        ("'0x1p2'::float8", Ok(701)),
+        ("'0x1p0'::float4", Ok(700)),
+        ("'0x0a'::cidr", Ok(650)),
+        ("'0x0a/8'::cidr", Ok(650)),
+        (
+            "' 00000000-0000-0000-0000-000000000000'::uuid",
+            Err("22P02"),
+        ),
+        (
+            "'00000000-0000-0000-0000-000000000000 '::uuid",
+            Err("22P02"),
+        ),
+        ("' 0.1'::float8", Ok(701)),
+        ("'1:2:3:4:5:6'::macaddr8", Err("22P02")),
+        ("'aa-bb:cc-dd:ee-ff'::macaddr", Err("22P02")),
+        ("'1e+2'::numeric", Ok(1700)),
+        ("'[2:4]={1,2,3}'::int[]", Ok(1007)),
+        (r"'\xZZ'::bytea", Err("22023")),
+        (r#"'"\ud800"'::json"#, Ok(114)),
+        (r#"'"\ud800"'::jsonb"#, Err("22P02")),
+        (r#"'"\u0000"'::jsonb"#, Err("22P05")),
+        ("'1e400'::json", Ok(114)),
+        ("'32768'::int2", Err("22003")),
+        ("'bad'::date", Err("22007")),
+        ("'bad'::int", Err("22P02")),
+        ("'bad'::bool", Err("22P02")),
+        ("'{1,bad}'::int[]", Err("22P02")),
+        ("'{1,2'::int[]", Err("22P02")),
+        ("'can''t'::text", Ok(25)),
+        ("'bad'::text::int", Ok(23)),
+        ("NULL::uuid", Ok(2950)),
+        ("$1::uuid", Ok(2950)),
+    ] {
+        let (expr, want) = (literal, expected);
+        let sql = format!("SELECT {expr}");
+        let got = conn
+            .prepare(&sql)
+            .map(|s| s.result_type(0).unwrap().id.0)
+            .map_err(|e| e.sqlstate);
+        if got != want {
+            failures.push(format!("{sql} expected {want:?}, got {got:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_string_coerced_to_a_local_array_uses_array_input() {
+    let conn = connect();
+    conn.execute("CREATE TYPE mood AS ENUM ('sad')").unwrap();
+    conn.execute("CREATE TABLE moods (ms mood[])").unwrap();
+    for sql in ["SELECT 'sad'::mood[]", "SELECT ms || 'sad' FROM moods"] {
+        let error = conn.prepare(sql).err().expect(sql);
+        assert_eq!(error.sqlstate, "22P02", "{sql}");
+    }
+}
+
+#[test]
+fn local_enum_constants_use_the_declared_labels() {
+    let conn = connect();
+    conn.execute("CREATE TYPE mood AS ENUM ('sad')").unwrap();
+    conn.prepare("SELECT 'sad'::mood").unwrap();
+    for sql in [
+        "SELECT 'SAD'::mood",
+        "SELECT ARRAY['1','2']::mood[]",
+        "SELECT '{sad,bad}'::mood[]",
+    ] {
+        let error = conn.prepare(sql).err().expect(sql);
+        assert_eq!(error.sqlstate, "22P02", "{sql}");
+    }
+}
