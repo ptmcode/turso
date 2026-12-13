@@ -33,6 +33,11 @@ pub enum Syntax {
     Comparison(Vec<String>),
     ArrayQuery,
     Row,
+    Field(String),
+    Subscripts {
+        slice: bool,
+        dimensions: usize,
+    },
     BooleanTest(pg::BoolTestType),
     SqlValue(pg::SqlValueFunctionOp, i32),
     NamedArgument(String),
@@ -200,6 +205,34 @@ impl PostgreSQLTranslator {
                     }
                     _ => Expr::Subquery(query),
                 }
+            }
+            Node::AIndirection(ind) => {
+                let mut base = operand(&ind.arg)?;
+                let mut parts = ind.indirection.iter().peekable();
+                while let Some(step) = parts.peek() {
+                    if let Some(Node::String(field)) = &step.node {
+                        base = self.syntax_expr(Syntax::Field(field.sval.clone()), vec![base]);
+                        parts.next();
+                        continue;
+                    }
+                    let mut args = vec![base];
+                    let mut dimensions = 0;
+                    let mut slice = false;
+                    while let Some(Some(Node::AIndices(i))) = parts.peek().map(|p| p.node.as_ref())
+                    {
+                        dimensions += 1;
+                        slice |= i.is_slice;
+                        for idx in i.lidx.iter().chain(&i.uidx) {
+                            args.push(expr(idx)?);
+                        }
+                        parts.next();
+                    }
+                    if dimensions == 0 {
+                        return Err(ParseError::not_supported("indirection step"));
+                    }
+                    base = self.syntax_expr(Syntax::Subscripts { slice, dimensions }, args);
+                }
+                base
             }
             _ => return Ok(None),
         }))
