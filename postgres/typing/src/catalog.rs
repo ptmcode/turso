@@ -18,6 +18,10 @@ pub trait Catalog: resolve::Catalog {
     /// Offset types of the in_range support functions for the default btree family.
     fn range_offsets(&self, input: i64) -> Vec<i64>;
     fn negator(&self, operator: u32) -> u32;
+    fn returns_set(&self, function: u32) -> bool;
+    /// OUT, INOUT and TABLE parameters in declaration order.
+    fn output_parameters(&self, function: u32) -> Vec<(String, u32)>;
+
     /// The oid of the type that the written type name `name` stands for.
     fn type_oid(&self, name: &str) -> Option<u32>;
 

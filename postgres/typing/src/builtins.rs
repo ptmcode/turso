@@ -94,6 +94,25 @@ impl Catalog for Builtins {
             })
             .fold(0, |bits, a| bits | (1 << a.amopstrategy))
     }
+    fn returns_set(&self, function: u32) -> bool {
+        PgProc::by_oid(function).is_some_and(|p| p.proretset)
+    }
+    fn output_parameters(&self, function: u32) -> Vec<(String, u32)> {
+        let Some(row) = PgProc::by_oid(function) else {
+            return vec![];
+        };
+        let (Some(types), Some(modes)) = (row.proallargtypes, row.proargmodes) else {
+            return vec![];
+        };
+        types
+            .iter()
+            .zip(modes)
+            .enumerate()
+            .filter(|(_, (_, mode))| matches!(mode, 'o' | 'b' | 't'))
+            .map(|(i, (&oid, _))| (row.proargnames.map_or("", |names| names[i]).into(), oid))
+            .collect()
+    }
+
     fn type_oid(&self, name: &str) -> Option<u32> {
         PG_TYPE
             .iter()
