@@ -366,6 +366,7 @@ fn analysis_only_syntax_is_not_executable() {
     for mode in [TypingMode::Fallback, TypingMode::Strict] {
         let conn = connect_with(mode);
         for sql in [
+            "SELECT (ROW(1,2)).*",
             "SELECT XMLPARSE(DOCUMENT '<root/>')",
             "SELECT '<'::xml",
             "SELECT '<x/>'::pg_catalog.xml",

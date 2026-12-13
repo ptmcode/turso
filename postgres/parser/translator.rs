@@ -2644,7 +2644,8 @@ impl PostgreSQLTranslator {
         for (row_idx, row_node) in values_lists.iter().enumerate() {
             if let Some(Node::List(list)) = &row_node.node {
                 if let Some(expected_len) = expected_len {
-                    if list.items.len() != expected_len {
+                    // Analysis checks the width after expanding row stars.
+                    if self.analysis.is_none() && list.items.len() != expected_len {
                         return Err(ParseError::syntax_error(
                             "VALUES lists must all be the same length",
                         ));

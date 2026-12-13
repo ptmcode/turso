@@ -34,6 +34,7 @@ pub enum Syntax {
     ArrayQuery,
     Row,
     Field(String),
+    ExpandRow,
     Subscripts {
         slice: bool,
         dimensions: usize,
@@ -210,6 +211,11 @@ impl PostgreSQLTranslator {
                 let mut base = operand(&ind.arg)?;
                 let mut parts = ind.indirection.iter().peekable();
                 while let Some(step) = parts.peek() {
+                    if matches!(step.node, Some(Node::AStar(_))) {
+                        base = self.syntax_expr(Syntax::ExpandRow, vec![base]);
+                        parts.next();
+                        continue;
+                    }
                     if let Some(Node::String(field)) = &step.node {
                         base = self.syntax_expr(Syntax::Field(field.sval.clone()), vec![base]);
                         parts.next();
