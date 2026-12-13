@@ -380,6 +380,40 @@ fn xml_requires_feature_support() {
 
 #[test]
 #[ignore = "requires PG_DSN"]
+fn analysis_only() {
+    let mut lines = include_str!("analysis_only.cases").lines();
+    let ddl = lines.next().unwrap();
+    assert_eq!(run("analysis", ddl, lines), 0);
+
+    let pg = connection(LivePg::connect_from_env());
+    pg.query(ddl).unwrap();
+    let s = Snapshot::read(&pg);
+    let check = |sql: &str, inspect: fn(&Analysis)| {
+        let stmt = PostgreSQLTranslator::new()
+            .translate_for_analysis(&parse(sql).unwrap())
+            .unwrap();
+        let tree = analyze(&pg, &s, &stmt).unwrap();
+        assert_eq!(
+            observe(&tree, &s, &mut Coverage::default()),
+            reference(&pg, sql)
+        );
+        inspect(&tree);
+    };
+    check(
+        "WITH RECURSIVE x(n,k) AS (SELECT 1, 'ab'::character(2) UNION ALL SELECT n+1, 'xy'::character(2) FROM x WHERE n<3) SELECT k FROM x",
+        |tree| assert_eq!(tree.query.targets[0].ty.modifier.0, 6),
+    );
+    check("SELECT (ROW(x,y)).* FROM ty", |tree| {
+        assert_eq!(tree.query.names, ["f1", "f2"]);
+        let field = &tree.query.targets[1];
+        assert_eq!(field.kind, Kind::Field(1));
+        let source = &field.children[0].children[1];
+        assert_eq!((field.ty, field.collation), (source.ty, source.collation));
+    });
+}
+
+#[test]
+#[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
     let ddl = lines.next().unwrap();
