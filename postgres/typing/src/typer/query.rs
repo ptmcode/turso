@@ -337,14 +337,65 @@ impl Typer<'_> {
     }
 
     fn bind_from(&mut self, from: &ast::FromClause, clauses: &mut Vec<TypedExpr>) -> Result<()> {
-        if !from.joins.is_empty() {
-            return Err(Unsupported::Node("join").into());
-        }
+        let mut start = self.scopes.last().unwrap().columns.len();
+        let mut first_table = self.scopes.last().unwrap().tables.len();
         self.table(&from.select, clauses)?;
+        for join in &from.joins {
+            let width = self.scopes.last().unwrap().columns.len();
+            if matches!(join.operator, ast::JoinOperator::Comma) {
+                start = width;
+                first_table = self.scopes.last().unwrap().tables.len();
+            }
+            self.table(&join.table, clauses)?;
+            let scope = self.scopes.last().unwrap();
+            let (prefix, joined) = scope.columns.split_at(start);
+            let (left, right) = joined.split_at(width - start);
+            let names = match &join.constraint {
+                Some(ast::JoinConstraint::On(e)) => {
+                    // JOIN binds more tightly than a comma. Keep the table
+                    // indexes stable while hiding earlier FROM items.
+                    let mut on = self.clone();
+                    let visible = on.scopes.last_mut().unwrap();
+                    visible.columns.drain(..start);
+                    visible.tables[..first_table].fill_with(Relation::default);
+                    clauses.push(on.predicate(e)?);
+                    continue;
+                }
+                Some(ast::JoinConstraint::Using(names)) => names
+                    .iter()
+                    .map(|n| n.as_str().to_owned())
+                    .collect::<Vec<_>>(),
+                None if matches!(join.operator,ast::JoinOperator::TypedJoin(Some(t)) if t.contains(ast::JoinType::NATURAL)) => {
+                    left.iter()
+                        .filter(|(l, _)| right.iter().any(|(r, _)| l == r))
+                        .map(|(n, _)| n.clone())
+                        .collect()
+                }
+                None => continue,
+            };
+            let mut merged = vec![];
+            for name in &names {
+                if merged.iter().any(|(n, _)| n == name) {
+                    return Err(reject("42701", "duplicate USING column"));
+                }
+                let lookup = |side: &[(String, TypedExpr)]| {
+                    let i = Scope::unique(side, name)?
+                        .ok_or_else(|| reject("42703", "USING column"))?;
+                    Ok::<_, Error>(side[i].1.clone())
+                };
+                let l = lookup(left)?;
+                let r = lookup(right)?;
+                clauses.push(self.op("=", l.clone(), r.clone())?);
+                merged.push((name.clone(), self.merge(vec![l, r], "join")?));
+            }
+            merged.splice(..0, prefix.iter().cloned());
+            merged.extend(joined.iter().filter(|(n, _)| !names.contains(n)).cloned());
+            self.scopes.last_mut().unwrap().columns = merged;
+        }
         Ok(())
     }
 
-    fn table(&mut self, table: &ast::SelectTable, _clauses: &mut Vec<TypedExpr>) -> Result<()> {
+    fn table(&mut self, table: &ast::SelectTable, clauses: &mut Vec<TypedExpr>) -> Result<()> {
         let rel = match table {
             ast::SelectTable::Table(n, alias, _) => {
                 let mut r = self.relation(n)?;
@@ -354,6 +405,7 @@ impl Typer<'_> {
                 }
                 r
             }
+            ast::SelectTable::Sub(f, _) => return self.bind_from(f, clauses),
             _ => return Err(Unsupported::Node("FROM source").into()),
         };
         self.bind(rel)
