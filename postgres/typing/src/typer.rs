@@ -61,6 +61,8 @@ pub struct TypedQuery {
     pub group_keys: Vec<TypedExpr>,
     /// Field descriptors of anonymous record outputs, by target index.
     pub record_fields: BTreeMap<usize, Vec<Column>>,
+    // HAVING, ORDER BY and window keys must pass the grouping checks.
+    grouped_from: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

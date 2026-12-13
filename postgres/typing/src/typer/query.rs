@@ -136,12 +136,29 @@ impl Typer<'_> {
                 if let Some(from) = from {
                     self.bind_from(from, &mut q.clauses)?
                 }
-                if group_by.is_some() {
-                    return Err(Unsupported::Node("GROUP BY").into());
-                }
                 self.targets(columns, &mut q, output)?;
                 if let Some(e) = where_clause {
                     q.clauses.push(self.predicate(e)?)
+                }
+                q.grouped_from = q.clauses.len();
+                if let Some(group) = group_by {
+                    if let Some(e) = &group.having {
+                        let having = self.typed(e)?;
+                        if having.has_window() {
+                            return Err(reject("42P20", "window in HAVING"));
+                        }
+                        if having.has_set() {
+                            return Err(reject("0A000", "set in HAVING"));
+                        }
+                        q.clauses.push(self.boolean(having)?)
+                    }
+                    let mut sets = 1usize;
+                    for key in &group.exprs {
+                        sets = sets.saturating_mul(self.group_key(key, &mut q)?);
+                    }
+                    if sets > 4096 {
+                        return Err(reject("54001", "too many grouping sets"));
+                    }
                 }
                 if let Some(d) = distinctness {
                     if matches!(d, ast::SelectDistinctness::Distinct) {
@@ -158,6 +175,46 @@ impl Typer<'_> {
             }
         }
         Ok(q)
+    }
+
+    // transformGroupingSet builds one flat list of typed keys. Count
+    // the combinations for parseCheckAggregates without materializing them.
+    fn group_key(&self, expr: &Expr, q: &mut TypedQuery) -> Result<usize> {
+        use turso_pg_parser::translator::analysis::GroupingSetKind::*;
+        if let Expr::FunctionCall { name, args, .. } = expr {
+            if let Some(Syntax::GroupingSet(kind)) = Syntax::lookup(self.syntax, name.as_str()) {
+                let mut sets = 0usize;
+                for item in args {
+                    sets = sets.saturating_add(self.group_key(item, q)?);
+                }
+                return match kind {
+                    GroupingSetEmpty | GroupingSetSimple => Ok(1),
+                    GroupingSetSets => Ok(sets),
+                    GroupingSetRollup => Ok(args.len() + 1),
+                    GroupingSetCube if args.len() > 12 => Err(reject("54011", "CUBE width")),
+                    GroupingSetCube => Ok(1 << args.len()),
+                    Undefined => unreachable!("unknown grouping set"),
+                };
+            }
+        }
+        // A bare name in GROUP BY prefers a local FROM column to an alias.
+        let value = if matches!(expr, Expr::Id(n) if Scope::unique(&self.scopes.last().unwrap().columns,n.as_str())?.is_some())
+        {
+            self.typed(expr)?
+        } else {
+            self.sort_target(expr, q)?
+        };
+        if value.has_aggregate() {
+            return Err(reject("42803", "aggregate in GROUP BY"));
+        }
+        if value.has_window() {
+            return Err(reject("42P20", "window in GROUP BY"));
+        }
+        self.require_comparison(&value, false)?;
+        if !q.group_keys.contains(&value) {
+            q.group_keys.push(value);
+        }
+        Ok(1)
     }
 
     fn predicate(&self, e: &Expr) -> Result<TypedExpr> {
@@ -537,6 +594,34 @@ impl Typer<'_> {
         // assign_query_collations follows expression and window analysis,
         // before parseCheckAggregates.
         self.check_sort_collations()?;
+        let grouped = matches!(
+            select,
+            ast::OneSelect::Select {
+                group_by: Some(_),
+                ..
+            }
+        );
+        let mut checked = q.targets.iter().chain(&q.clauses[q.grouped_from..]);
+        if grouped || checked.clone().any(|e| aggregate_at(e, 0)) {
+            if let Some(offender) = checked.find_map(|e| ungrouped(e, 0, &q.group_keys)) {
+                if let Kind::Column {
+                    relation, column, ..
+                } = offender.kind
+                {
+                    let table = &self.scopes.last().unwrap().tables[relation];
+                    if let Some(col) = table.columns.get(column) {
+                        return Err(reject(
+                            "42803",
+                            format!(
+                                "column \"{}.{}\" must appear in the GROUP BY clause or be used in an aggregate function",
+                                table.name, col.name
+                            ),
+                        ));
+                    }
+                }
+                return Err(reject("42803", "ungrouped column"));
+            }
+        }
         Ok(())
     }
 
@@ -646,6 +731,40 @@ pub(super) fn aggregate_at(e: &TypedExpr, level: usize) -> bool {
     let inner = level + usize::from(matches!(e.kind, Kind::Subquery { .. }));
     e.children.iter().any(|c| aggregate_at(c, inner))
 }
+fn ungrouped<'a>(e: &'a TypedExpr, level: usize, keys: &[TypedExpr]) -> Option<&'a TypedExpr> {
+    if level == 0 && keys.contains(e) {
+        return None;
+    }
+    match e.kind {
+        Kind::Grouping { aggregate_level } if aggregate_level == level => e
+            .children
+            .iter()
+            .find(|arg| !keys.iter().any(|key| &key.at_depth(level) == *arg)),
+        Kind::Column {
+            depth,
+            relation,
+            column,
+        } if depth == level => (!keys.iter().any(|key| {
+            matches!(key.kind,
+                Kind::Column {depth:0, relation:r, column:c} if r==relation && c==column)
+        }))
+        .then_some(e),
+        Kind::Function {
+            aggregate: true,
+            window: false,
+            direct,
+            aggregate_level,
+            ..
+        } if aggregate_level == level => e.children[..direct]
+            .iter()
+            .find_map(|c| ungrouped(c, level, keys)),
+        _ => {
+            let inner = level + usize::from(matches!(e.kind, Kind::Subquery { .. }));
+            e.children.iter().find_map(|c| ungrouped(c, inner, keys))
+        }
+    }
+}
+
 impl Typer<'_> {
     fn targets(
         &self,
