@@ -1,7 +1,7 @@
 //! Chooses the function of a call from the types of its arguments, with the
 //! rules of PostgreSQL 18.
 
-mod candidates;
+pub(crate) mod candidates;
 pub mod catalog;
 mod coerce;
 mod error;

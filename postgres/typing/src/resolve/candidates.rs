@@ -42,6 +42,14 @@ pub fn funcname_get_candidates(
     funcname: FunctionName<'_>,
     nargs: usize,
 ) -> Result<Vec<FuncCandidate>, Reason> {
+    candidates(catalog, funcname, nargs)
+}
+
+pub fn candidates(
+    catalog: &dyn Catalog,
+    funcname: FunctionName<'_>,
+    nargs: usize,
+) -> Result<Vec<FuncCandidate>, Reason> {
     let mut result_list: Vec<FuncCandidate> = Vec::new();
 
     for procform in catalog.pg_proc(funcname.name) {
