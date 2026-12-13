@@ -188,13 +188,22 @@ impl Typer<'_> {
                         }
                         ArgCoercion::Relabel
                     }
-                    Kind::Constant(_) => {
+                    Kind::Constant(value) => {
                         let base = self.base(to)?;
                         let row = self.type_row(base)?;
                         // The non-strict pseudotype input functions in
                         // pseudotypes.c reject even a NULL constant.
                         if row.kind == TypeKind::Pseudo && !row.input_strict {
                             return Err(reject("0A000", "pseudotype input"));
+                        }
+                        // parse_coerce.c coerce_type reads only unknown constants.
+                        // An explicit cast from text is evaluated at execution.
+                        if let (Literal::String(text), Some(read)) = (value, self.read_literal) {
+                            let raw = text
+                                .strip_prefix('\'')
+                                .and_then(|s| s.strip_suffix('\''))
+                                .unwrap_or(text);
+                            read(base, &raw.replace("''", "'")).map_err(Error::Rejected)?;
                         }
                         return Ok(self
                             .node(input.kind, to, vec![])?
