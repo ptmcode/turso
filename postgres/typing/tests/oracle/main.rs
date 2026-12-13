@@ -348,3 +348,11 @@ fn regressions() {
         0
     );
 }
+
+#[test]
+#[ignore = "requires PG_DSN"]
+fn literal_inputs() {
+    let mut lines = include_str!("literals.cases").lines();
+    let ddl = lines.next().unwrap();
+    assert_eq!(run("literals", ddl, lines), 0);
+}
