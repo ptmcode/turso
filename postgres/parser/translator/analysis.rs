@@ -47,6 +47,7 @@ pub enum Syntax {
     SqlValue(pg::SqlValueFunctionOp, i32),
     Sort(Vec<String>),
     NamedArgument(String),
+    RecursiveCte(String),
 }
 
 #[derive(Debug)]

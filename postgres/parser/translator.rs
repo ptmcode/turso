@@ -6210,7 +6210,18 @@ impl PostgreSQLTranslator {
                 }
             };
 
-            let tbl_name = exact_name(&cte.ctename);
+            let tbl_name = if self.analysis.is_some()
+                && with_clause.recursive
+                && cte
+                    .ctequery
+                    .as_ref()
+                    .and_then(|q| q.node.as_ref())
+                    .is_some_and(|node| refers_to_cte(node, &cte.ctename))
+            {
+                self.syntax_name(analysis::Syntax::RecursiveCte(cte.ctename.clone()))
+            } else {
+                exact_name(&cte.ctename)
+            };
 
             // PostgreSQL checks the form of a recursive query before it
             // analyzes the query and its SEARCH and CYCLE clauses, also when
