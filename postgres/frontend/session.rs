@@ -2466,7 +2466,7 @@ fn try_prepare_special(
         FrontendStmt::Set(set_stmt) => crate::Statement::new(handle_pg_set(pg_conn, &set_stmt)?),
         FrontendStmt::SetTransaction => prepare_set_transaction(pg_conn, parse_result)?,
         FrontendStmt::Show(show_stmt) => {
-            crate::Statement::new(handle_pg_show(pg_conn, &show_stmt)?)
+            crate::Statement::new(handle_pg_show(pg_conn, &show_stmt)?).with_text_results()
         }
         FrontendStmt::CopyTo(copy) => {
             result_kind = StatementResultKind::CopyOut;
