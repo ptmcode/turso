@@ -125,16 +125,14 @@ pub fn type_of(expr: &ast::Expr, typer: &ExprTyper) -> ExprType {
         // kind to a CASE or coalesce: `coalesce(CAST(value AS integer),
         // RAISE(ABORT, 'bad'))` is an integer.
         ast::Expr::Raise(..) => ExprType::Null,
-        // Expressions whose value is never a custom-type value. SQLite's affinity
-        // gives their built-in type.
         ast::Expr::FunctionCallStar { name, .. } if name.as_str().eq_ignore_ascii_case("count") => {
-            pg_proc_type(name.as_str(), &[], typer).unwrap_or_else(|| typer.affinity_type(expr))
+            pg_proc_type(name.as_str(), &[], typer).unwrap_or(ExprType::NotKnownYet)
         }
         ast::Expr::FunctionCallStar { .. }
         // `CAST(x AS)`, a SQLite cast with no type name.
         | ast::Expr::Cast {
             type_name: None, ..
-        } => typer.affinity_type(expr),
+        } => ExprType::NotKnownYet,
         ast::Expr::Id(name) | ast::Expr::Name(name) => typer.name_type(name.as_str()),
         // Not bound or planned yet: subqueries and `DEFAULT`.
         ast::Expr::Qualified(..)
