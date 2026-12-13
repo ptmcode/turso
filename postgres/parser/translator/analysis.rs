@@ -23,6 +23,7 @@ pub enum Syntax {
         name: Vec<String>,
         variadic: bool,
     },
+    Array(i32),
     Cast(i32, ast::Type),
     Literal(i32),
     NamedArgument(String),
@@ -85,6 +86,7 @@ impl PostgreSQLTranslator {
                 Box::new(operand(&c.arg)?),
                 exact_name(extract_key_columns(&c.collname)?.join("\0")),
             ),
+            Node::AArrayExpr(a) => self.syntax_expr(Syntax::Array(a.location), list(&a.elements)?),
             Node::FuncCall(f) => {
                 let name = self.syntax_name(Syntax::Function {
                     location: f.location,
