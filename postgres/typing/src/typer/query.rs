@@ -346,6 +346,39 @@ impl Typer<'_> {
         self.check_sort_collations()
     }
 
+    fn finish_select(&self, select: &ast::OneSelect, q: &mut TypedQuery) -> Result<()> {
+        let references = std::mem::take(&mut *self.windows.borrow_mut());
+        let mut defs = BTreeMap::new();
+        if let ast::OneSelect::Select { window_clause, .. } = select {
+            for def in window_clause {
+                let name = def.name.as_str();
+                if defs.contains_key(name) {
+                    return Err(reject("42P20", "duplicate window"));
+                }
+                let spec = self.inherit_window(def.window.clone(), &defs)?;
+                q.clauses.extend(self.window(&spec)?);
+                defs.insert(name, spec);
+            }
+        }
+        for reference in references {
+            match reference {
+                ast::Over::Name(name) => {
+                    if !defs.contains_key(name.as_str()) {
+                        return Err(reject("42704", "window lookup"));
+                    }
+                }
+                ast::Over::Window(w) => {
+                    let spec = self.inherit_window(w, &defs)?;
+                    q.clauses.extend(self.window(&spec)?);
+                }
+            }
+        }
+        // assign_query_collations follows expression and window analysis,
+        // before parseCheckAggregates.
+        self.check_sort_collations()?;
+        Ok(())
+    }
+
     fn check_sort_collations(&self) -> Result<()> {
         if self.sort_conflict.get() {
             return Err(reject("42P21", "sort or group collation"));
