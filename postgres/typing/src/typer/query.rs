@@ -50,6 +50,14 @@ impl TypedExpr {
 
 impl Typer<'_> {
     pub(super) fn query(&self, select: &ast::Select, output: bool) -> Result<TypedQuery> {
+        self.query_body(select, output)
+    }
+
+    fn query_body(
+        &self,
+        select: &ast::Select,
+        output: bool,
+    ) -> Result<TypedQuery> {
         let (mut level, clauses) = self.enter(&select.with)?;
         let mut q = level.one_select(
             &select.body.select,
