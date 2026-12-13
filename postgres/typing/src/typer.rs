@@ -4,7 +4,7 @@
 use crate::{
     catalog::{Column, Relation},
     resolve::{self, catalog::*, ResolveError},
-    Catalog, Error, Unsupported,
+    Catalog, Coercion, Error, Unsupported,
 };
 use std::{cell::RefCell, collections::BTreeMap};
 use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, TypingContext};
@@ -310,6 +310,9 @@ impl<'a> Typer<'a> {
         self.catalog
             .pg_type(id)
             .ok_or_else(|| Unsupported::TypeName.into())
+    }
+    fn base(&self, id: i64) -> Result<i64> {
+        Ok(get_base_type(self.catalog, id)?)
     }
     fn array_type(&self, elem: i64) -> Result<i64> {
         let oid = self.type_row(elem)?.array_type;

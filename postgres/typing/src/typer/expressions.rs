@@ -57,6 +57,10 @@ impl Typer<'_> {
             }
             Expr::Parenthesized(items) if items.len() == 1 => self.typed(&items[0]),
             Expr::Parenthesized(items) => self.node(Kind::Row, RECORDOID, self.list(items)?),
+            Expr::Cast {
+                expr,
+                type_name: Some(t),
+            } => self.cast(expr, t),
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }

@@ -1,8 +1,17 @@
 // PostgreSQL 18.6 parse_type.c, parse_param.c and parse_coerce.c.
 // See licenses/postgres-license.md.
 use super::*;
+use resolve::coerce::{find_coercion_pathway, CoercionPathType};
+use resolve::ArgCoercion;
 
 impl Typer<'_> {
+    /// Resolve the target before the operand (transformTypeCast).
+    pub(super) fn cast(&self, operand: &Expr, name: &ast::Type) -> Result<TypedExpr> {
+        let target = self.named_type(name)?;
+        let input = self.typed(operand)?;
+        self.convert(input, target, Coercion::Explicit)
+    }
+
     pub(super) fn named_type(&self, name: &ast::Type) -> Result<DialectType> {
         let parts = name.name.split('\0').collect::<Vec<_>>();
         let oid = match parts.as_slice() {
@@ -52,6 +61,103 @@ impl Typer<'_> {
             result.modifier = TypeMod(allowed);
         }
         Ok(result)
+    }
+    pub(super) fn convert(
+        &self,
+        mut input: TypedExpr,
+        target: DialectType,
+        context: Coercion,
+    ) -> Result<TypedExpr> {
+        let from = input.oid();
+        let to = i64::from(target.id.0);
+        if from == to && (target.modifier == TypeMod::NONE || input.ty == target) {
+            return Ok(input);
+        }
+        // coerce_to_target_type strips COLLATE before converting an unknown.
+        if input.kind == Kind::Collate {
+            let value = self.convert(input.children.remove(0), target, context)?;
+            if self.type_row(to)?.collation == 0 {
+                return Ok(value);
+            }
+            let mut collated = self.node(Kind::Collate, to, vec![value])?;
+            collated.collation = input.collation;
+            collated.explicit = true;
+            collated.ty = target;
+            return Ok(collated);
+        }
+        if to == INTERNALOID {
+            return Err(reject("42846", "internal coercion"));
+        }
+        // An unknown field of a row has no literal to read. Like other
+        // expressions it needs a cast path, which can depend on context.
+        let coercion =
+            if from == UNKNOWNOID && matches!(input.kind, Kind::Constant(_) | Kind::Parameter(_)) {
+                match &input.kind {
+                    Kind::Parameter(index) => {
+                        let mut params = self.params.borrow_mut();
+                        let slot = params
+                            .get_mut(index)
+                            .expect("parameter seen in this statement");
+                        if *slot != UNKNOWNOID as u32 && *slot != target.id.0 {
+                            return Err(reject("42P08", "parameter inferred twice"));
+                        }
+                        *slot = target.id.0;
+                        input.ty = ty(to);
+                        input.collation = self.type_row(to)?.collation;
+                        if target.modifier == TypeMod::NONE {
+                            return Ok(input);
+                        }
+                        ArgCoercion::Relabel
+                    }
+                    Kind::Constant(_) => {
+                        let base = self.base(to)?;
+                        let row = self.type_row(base)?;
+                        // The non-strict pseudotype input functions in
+                        // pseudotypes.c reject even a NULL constant.
+                        if row.kind == TypeKind::Pseudo && !row.input_strict {
+                            return Err(reject("0A000", "pseudotype input"));
+                        }
+                        return Ok(self
+                            .node(input.kind, to, vec![])?
+                            .with_modifier(target.modifier.0));
+                    }
+                    _ => unreachable!(),
+                }
+            } else {
+                match find_coercion_pathway(self.catalog, to, from, context)? {
+                    CoercionPathType::Func(oid) => ArgCoercion::Function(oid),
+                    CoercionPathType::RelabelType => ArgCoercion::Relabel,
+                    CoercionPathType::CoerceViaIo => ArgCoercion::ViaInputOutput,
+                    CoercionPathType::Array => ArgCoercion::Array,
+                    CoercionPathType::None if from == UNKNOWNOID => {
+                        return Err(reject(
+                            "XX000",
+                            "unknown expression has no conversion function",
+                        ))
+                    }
+                    CoercionPathType::None
+                        if resolve::can_coerce_type(self.catalog, &[from], &[to], context)? =>
+                    {
+                        ArgCoercion::Relabel
+                    }
+                    CoercionPathType::None => {
+                        if context == Coercion::Assignment {
+                            return Err(reject("42804", "coercion"));
+                        }
+                        return Err(reject(
+                            "42846",
+                            format!(
+                                "cannot cast type {} to {}",
+                                self.catalog.format_type_name(from),
+                                self.catalog.format_type_name(to)
+                            ),
+                        ));
+                    }
+                }
+            };
+        Ok(self
+            .node(Kind::Coerce(coercion), to, vec![input])?
+            .with_modifier(target.modifier.0))
     }
 }
 
