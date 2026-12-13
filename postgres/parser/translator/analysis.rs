@@ -23,9 +23,11 @@ pub enum Syntax {
         name: Vec<String>,
         variadic: bool,
     },
+    Operator(i32, Vec<String>),
     Array(i32),
     Cast(i32, ast::Type),
     Literal(i32),
+    ScalarArray(Vec<String>),
     NamedArgument(String),
 }
 
@@ -55,6 +57,7 @@ impl PostgreSQLTranslator {
     pub(super) fn preserve_syntax(&self, node: &pg::Node) -> Result<Option<ast::Expr>, ParseError> {
         use ast::{Expr, Literal};
         use pg::a_const::Val;
+        use pg::AExprKind::*;
         let expr = |n: &pg::Node| self.translate_expr(n);
         let list = |ns: &[pg::Node]| ns.iter().map(expr).collect::<Result<Vec<_>, _>>();
         let operand =
@@ -87,6 +90,24 @@ impl PostgreSQLTranslator {
                 exact_name(extract_key_columns(&c.collname)?.join("\0")),
             ),
             Node::AArrayExpr(a) => self.syntax_expr(Syntax::Array(a.location), list(&a.elements)?),
+            Node::AExpr(a) => match a.kind() {
+                AexprOp | AexprOpAny | AexprOpAll | AexprLike | AexprIlike | AexprSimilar => {
+                    let name = extract_key_columns(&a.name)?;
+                    let syntax = if matches!(a.kind(), AexprOpAny | AexprOpAll) {
+                        Syntax::ScalarArray(name)
+                    } else {
+                        Syntax::Operator(a.location, name)
+                    };
+                    let args = a
+                        .lexpr
+                        .iter()
+                        .chain(&a.rexpr)
+                        .map(|n| expr(n))
+                        .collect::<Result<_, _>>()?;
+                    self.syntax_expr(syntax, args)
+                }
+                _ => return Ok(None),
+            },
             Node::FuncCall(f) => {
                 let name = self.syntax_name(Syntax::Function {
                     location: f.location,
@@ -157,4 +178,47 @@ pub(super) fn written_type(t: &pg::TypeName) -> Result<ast::Type, ParseError> {
         size: type_size_of_modifiers(&modifiers),
         array_dimensions: t.array_bounds.len() as u32,
     })
+}
+
+#[test]
+fn analysis_keeps_names_and_operands_before_rewrites() {
+    let sql = "SELECT app.f(1.5, false, ARRAY[]::varchar(4)[]) OPERATOR(pg_catalog.||) 'x'";
+    let tree = PostgreSQLTranslator::new()
+        .translate_for_analysis(&crate::parse(sql).unwrap())
+        .unwrap();
+    let ast::Stmt::Select(q) = tree.stmt else {
+        panic!()
+    };
+    let ast::OneSelect::Select { columns, .. } = q.body.select else {
+        panic!()
+    };
+    let ast::ResultColumn::Expr(expr, _) = &columns[0] else {
+        panic!()
+    };
+    let ast::Expr::FunctionCall { name, args, .. } = expr.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(Syntax::lookup(&tree.syntax, name.as_str()),
+            Some(Syntax::Operator(_, parts)) if parts == &["pg_catalog", "||"]));
+    let ast::Expr::FunctionCall { name, args, .. } = args[0].as_ref() else {
+        panic!()
+    };
+    assert!(
+        matches!(Syntax::lookup(&tree.syntax,name.as_str()),Some(Syntax::Function{name,..}) if name==&["app","f"])
+    );
+    assert!(matches!(&*args[0],ast::Expr::Literal(ast::Literal::Numeric(n)) if n=="1.5"));
+    assert!(matches!(&*args[1], ast::Expr::Literal(ast::Literal::False)));
+    let ast::Expr::FunctionCall { name, args, .. } = &*args[2] else {
+        panic!()
+    };
+    assert!(matches!(Syntax::lookup(&tree.syntax, name.as_str()),
+            Some(Syntax::Cast(_, t)) if t.is_array() && t.size.is_some()));
+    let ast::Expr::FunctionCall { name, args, .. } = &*args[0] else {
+        panic!()
+    };
+    assert!(matches!(
+        Syntax::lookup(&tree.syntax, name.as_str()),
+        Some(Syntax::Array(_))
+    ));
+    assert!(args.is_empty());
 }
