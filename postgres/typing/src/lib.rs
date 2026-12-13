@@ -12,4 +12,4 @@ mod typer;
 pub use builtins::Builtins;
 pub use catalog::{CastRow, Catalog, FunctionRow, OperatorCandidate, OperatorRow};
 pub use execution::{coerce, common_type, type_expr, Coercion, Error, Unsupported};
-pub use typer::{Analysis, Binding, Inputs, Kind, TypedExpr, TypedQuery};
+pub use typer::{analyze_expr, Analysis, Binding, Inputs, Kind, TypedExpr, TypedQuery};

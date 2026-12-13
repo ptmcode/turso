@@ -7,7 +7,13 @@ use crate::{
     Catalog, Error, Unsupported,
 };
 use std::collections::BTreeMap;
-use turso_ast::{self as ast, DialectType, Literal, TypingContext};
+use turso_ast::{self as ast, DialectType, Expr, Literal, TypeId, TypeMod, TypingContext};
+
+mod expressions;
+
+type Result<T> = std::result::Result<T, Error>;
+
+type ReadLiteral<'a> = &'a dyn Fn(i64, &str) -> std::result::Result<(), ResolveError>;
 
 /// Inputs to parse analysis in addition to the catalog. Declared parameters
 /// occupy the first slots. PREPARE can infer further slots.
@@ -15,6 +21,9 @@ use turso_ast::{self as ast, DialectType, Literal, TypingContext};
 pub struct Inputs<'a> {
     pub relations: &'a [Relation],
     pub parameters: &'a [u32],
+    /// Read an unknown string once coercion has selected its base type.
+    /// A catalog without input functions can still resolve the expression.
+    pub read_literal: Option<ReadLiteral<'a>>,
     pub bound: Option<&'a dyn TypingContext>,
 }
 
@@ -175,6 +184,109 @@ impl TypedExpr {
     }
     fn oid(&self) -> i64 {
         i64::from(self.ty.id.0)
+    }
+    fn with_modifier(mut self, modifier: i32) -> Self {
+        self.ty.modifier = TypeMod(modifier);
+        self
+    }
+}
+
+/// A bound expression before target-list conversion of unknown literals.
+pub fn analyze_expr(expr: &Expr, catalog: &dyn Catalog, inputs: Inputs<'_>) -> Result<TypedExpr> {
+    let level = Typer::new(catalog, inputs);
+    level.typed(expr)
+}
+
+#[derive(Clone)]
+struct Typer<'a> {
+    catalog: &'a dyn Catalog,
+    read_literal: Option<ReadLiteral<'a>>,
+    context: Option<&'a dyn TypingContext>,
+}
+impl<'a> Typer<'a> {
+    fn new(catalog: &'a dyn Catalog, inputs: Inputs<'a>) -> Self {
+        Self {
+            catalog,
+            read_literal: inputs.read_literal,
+            context: inputs.bound,
+        }
+    }
+    fn node(&self, kind: Kind, oid: i64, children: Vec<TypedExpr>) -> Result<TypedExpr> {
+        let argument_types = children.iter().map(|e| e.ty.id.0).collect();
+        self.node_with_signature(kind, oid, children, argument_types)
+    }
+
+    fn node_with_signature(
+        &self,
+        kind: Kind,
+        oid: i64,
+        children: Vec<TypedExpr>,
+        argument_types: Vec<u32>,
+    ) -> Result<TypedExpr> {
+        if matches!(oid, 142 | 143) {
+            return Err(reject("0A000", "XML"));
+        }
+        let default = self
+            .catalog
+            .pg_type(oid)
+            .ok_or(Unsupported::TypeName)?
+            .collation;
+        let mut input = 0;
+        let mut explicit = false;
+        let mut conflict = false;
+        // parse_collate.c. A row and a query keep independent collations.
+        if !matches!(
+            kind,
+            Kind::Row
+                | Kind::Grouping { .. }
+                | Kind::Subquery { .. }
+                | Kind::Construct("exists" | "and" | "or" | "between" | "in" | "row comparison")
+        ) {
+            for e in &children {
+                if e.collation_conflict && !explicit {
+                    conflict = true;
+                }
+                if e.collation == 0 {
+                    continue;
+                }
+                if e.explicit && explicit && e.collation != input {
+                    return Err(reject("42P21", "explicit collations"));
+                }
+                if e.explicit || (!explicit && !conflict && (input == 0 || input == 100)) {
+                    input = e.collation;
+                    explicit = e.explicit;
+                    conflict = false;
+                } else if !explicit && e.collation != input && e.collation != 100 {
+                    conflict = true;
+                }
+            }
+        }
+        let collation = if default == 0 || conflict {
+            0
+        } else if input == 0 {
+            default
+        } else {
+            input
+        };
+        let collation_conflict = conflict && default != 0 && !matches!(kind, Kind::Collate);
+        Ok(TypedExpr {
+            kind,
+            ty: ty(oid),
+            collation,
+            input_collation: if conflict { 0 } else { input },
+            explicit: explicit && collation != 0,
+            collation_conflict,
+            arity: children.len(),
+            argument_types,
+            children,
+        })
+    }
+}
+
+fn ty(oid: i64) -> DialectType {
+    DialectType {
+        id: TypeId(oid.try_into().expect("pg_type oid")),
+        modifier: TypeMod::NONE,
     }
 }
 
