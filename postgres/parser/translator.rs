@@ -1160,7 +1160,11 @@ impl PostgreSQLTranslator {
         }
 
         // Build the type with size parameters (e.g. varchar(4), numeric(10,2))
-        let col_type = if mapping.type_name.is_empty() {
+        let col_type = if self.analysis.is_some() && !is_serial {
+            Some(analysis::written_type(
+                col_def.type_name.as_ref().expect("column type"),
+            )?)
+        } else if mapping.type_name.is_empty() {
             None
         } else {
             let size = match mapping.type_params.as_slice() {
@@ -2008,11 +2012,17 @@ impl PostgreSQLTranslator {
             )))),
             _ => None,
         };
-        let col_type = Some(ast::Type {
-            name: mapping.type_name,
-            size,
-            array_dimensions: mapping.array_dimensions,
-        });
+        let col_type = if self.analysis.is_some() {
+            Some(analysis::written_type(
+                col_def.type_name.as_ref().expect("column type"),
+            )?)
+        } else {
+            Some(ast::Type {
+                name: mapping.type_name,
+                size,
+                array_dimensions: mapping.array_dimensions,
+            })
+        };
 
         let mut constraints = Vec::new();
         for constraint_node in &col_def.constraints {

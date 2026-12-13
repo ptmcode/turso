@@ -3,6 +3,7 @@
 use super::*;
 
 mod assignments;
+mod definitions;
 
 #[derive(Clone, Default)]
 pub(super) struct Scope {

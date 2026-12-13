@@ -51,7 +51,7 @@ impl Typer<'_> {
                 }
                 return Ok(q);
             }
-            _ => return Err(Unsupported::Node("statement").into()),
+            _ => return self.definition(stmt),
         };
         let (mut level, clauses) = self.enter(with)?;
         let mut q = TypedQuery {
