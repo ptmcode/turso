@@ -301,6 +301,7 @@ struct Typer<'a> {
     params: &'a RefCell<BTreeMap<u32, u32>>,
     bindings: &'a RefCell<BTreeMap<i32, Binding>>,
     scopes: Vec<query::Scope>,
+    ctes: Vec<Relation>,
     windows: RefCell<Vec<ast::Over>>,
     // Share deferred sort errors with expressions at this query level.
     sort_conflict: Rc<Cell<bool>>,
@@ -330,6 +331,7 @@ impl<'a> Typer<'a> {
             params,
             bindings,
             scopes: vec![],
+            ctes: vec![],
             windows: RefCell::default(),
             sort_conflict: Rc::default(),
             expr_context: ExprContext::Ordinary,

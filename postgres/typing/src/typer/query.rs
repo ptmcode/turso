@@ -148,10 +148,22 @@ impl Typer<'_> {
         level.sort_conflict = Rc::default();
         level.expr_context = ExprContext::Ordinary;
         level.scopes.push(Scope::default());
-        if with.is_some() {
-            return Err(Unsupported::Node("WITH").into());
+        let mut clauses = vec![];
+        if let Some(with) = with {
+            for cte in &with.ctes {
+                let name = cte.tbl_name.as_str();
+                if matches!(
+                    Syntax::lookup(level.syntax, name),
+                    Some(Syntax::RecursiveCte(_))
+                ) {
+                    return Err(Unsupported::Node("recursive CTE").into());
+                }
+                let sub = level.query(&cte.select, true)?;
+                level.ctes.push(sub.cte(name, &cte.columns)?);
+                clauses.push(sub.into_node(self, RECORDOID)?);
+            }
         }
-        Ok((level, vec![]))
+        Ok((level, clauses))
     }
 
     fn one_select(&mut self, select: &ast::OneSelect, output: bool) -> Result<TypedQuery> {
@@ -364,8 +376,10 @@ impl Typer<'_> {
             .map(|n| self.catalog.namespace(n.as_str()).ok_or_else(missing))
             .transpose()?;
         let mut r = self
-            .relations
+            .ctes
             .iter()
+            .rev()
+            .chain(self.relations)
             .find(|r| r.name == n.name.as_str() && ns.is_none_or(|ns| ns == r.namespace))
             .cloned()
             .ok_or_else(missing)?;
@@ -796,6 +810,48 @@ impl Typer<'_> {
                     ),
                 )
             })
+    }
+}
+impl TypedQuery {
+    fn cte(&self, name: &str, columns: &[ast::IndexedColumn]) -> Result<Relation> {
+        let mut relation = self.relation(name);
+        if columns.len() > relation.columns.len() {
+            return Err(reject("42P10", "CTE column count"));
+        }
+        for (c, n) in relation.columns.iter_mut().zip(columns) {
+            c.name = n.col_name.as_str().into();
+        }
+        Ok(relation)
+    }
+
+    fn relation(&self, name: &str) -> Relation {
+        let columns = self
+            .names
+            .iter()
+            .zip(&self.targets)
+            .map(|(n, e)| Column {
+                name: n.clone(),
+                ty: e.ty,
+                collation: e.collation,
+            })
+            .collect();
+        Relation {
+            name: name.into(),
+            columns,
+            record_fields: self.record_fields.clone(),
+            ..Default::default()
+        }
+    }
+    pub(super) fn into_node(mut self, typer: &Typer<'_>, oid: i64) -> Result<TypedExpr> {
+        self.targets.append(&mut self.clauses);
+        self.targets.append(&mut self.group_keys);
+        typer.node(
+            Kind::Subquery {
+                columns: self.names,
+            },
+            oid,
+            self.targets,
+        )
     }
 }
 pub(super) fn aggregate_at(e: &TypedExpr, level: usize) -> bool {
