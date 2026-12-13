@@ -3,8 +3,8 @@
 //! are shared between a query and its subqueries.
 use crate::{
     catalog::{Column, Relation},
-    resolve::{self, catalog::*},
-    Catalog,
+    resolve::{self, catalog::*, ResolveError},
+    Catalog, Error, Unsupported,
 };
 use std::collections::BTreeMap;
 use turso_ast::{self as ast, DialectType, Literal, TypingContext};
@@ -175,5 +175,20 @@ impl TypedExpr {
     }
     fn oid(&self) -> i64 {
         i64::from(self.ty.id.0)
+    }
+}
+
+fn reject(code: &'static str, step: impl Into<String>) -> Error {
+    Error::Rejected(ResolveError::Analysis {
+        code,
+        step: step.into(),
+    })
+}
+impl From<resolve::Reason> for Error {
+    fn from(r: resolve::Reason) -> Self {
+        match r {
+            resolve::Reason::MissingArrayType => reject("42704", "array type"),
+            _ => Error::Unsupported(Unsupported::Resolution(r)),
+        }
     }
 }
