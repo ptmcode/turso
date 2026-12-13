@@ -110,6 +110,7 @@ impl Typer<'_> {
                 Ok(result)
             }
             Expr::FunctionCall { name, args, .. } => self.call(name.as_str(), args),
+            Expr::Array { elements } => self.array(elements, None),
             Expr::Default => Err(reject("42601", "DEFAULT outside assignment")),
             _ => Err(Unsupported::Node(expr.into()).into()),
         }
@@ -148,7 +149,93 @@ impl Typer<'_> {
                 let value = self.cast(&args[0], name)?;
                 Ok(self.record(*location, value))
             }
+            Some(Syntax::Array(location)) => {
+                let array = self.array(args, None)?;
+                Ok(self.record(*location, array))
+            }
             _ => Err(Unsupported::Call.into()),
         }
+    }
+    pub(super) fn array_input(
+        &self,
+        expr: &Expr,
+        target: Option<(i64, i32)>,
+    ) -> Result<Option<TypedExpr>> {
+        match expr {
+            Expr::Array { elements } => self.array(elements, target).map(Some),
+            Expr::FunctionCall { name, args, .. } => {
+                let Some(Syntax::Array(location)) = Syntax::lookup(self.syntax, name.as_str())
+                else {
+                    return Ok(None);
+                };
+                let a = self.array(args, target)?;
+                Ok(Some(self.record(*location, a)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn array(
+        &self,
+        elements: &[Box<Expr>],
+        target: Option<(i64, i32)>,
+    ) -> Result<TypedExpr> {
+        let mut multidim = false;
+        let mut values = vec![];
+        for e in elements {
+            let value = if let Some(nested) = self.array_input(e, target)? {
+                multidim = true;
+                nested
+            } else {
+                self.typed(e)?
+            };
+            multidim |= !matches!(value.oid(), INT2VECTOROID | OIDVECTOROID)
+                && get_element_type(self.catalog, value.oid()) != 0;
+            values.push(value);
+        }
+        let (array, elem, context) = if let Some((a, m)) = target {
+            let elem = if multidim {
+                a
+            } else {
+                get_element_type(self.catalog, a)
+            };
+            let mut t = ty(elem);
+            t.modifier = TypeMod(m);
+            (a, t, Coercion::Explicit)
+        } else {
+            if values.is_empty() {
+                return Err(reject("42P18", "empty array"));
+            }
+            let common = self.common(&values, "ARRAY")?;
+            (
+                if multidim {
+                    common
+                } else {
+                    self.array_type(common)?
+                },
+                ty(common),
+                Coercion::Implicit,
+            )
+        };
+        if multidim && get_element_type(self.catalog, array) == 0 {
+            return Err(reject("42704", "array element"));
+        }
+        let children = self.convert_list(values, elem, context)?;
+        let modifier = TypedExpr::common_modifier(&children);
+        Ok(self
+            .node(Kind::Array, array, children)?
+            .with_modifier(modifier.0))
+    }
+
+    pub(super) fn convert_list(
+        &self,
+        items: Vec<TypedExpr>,
+        target: DialectType,
+        context: Coercion,
+    ) -> Result<Vec<TypedExpr>> {
+        items
+            .into_iter()
+            .map(|e| self.convert(e, target, context))
+            .collect()
     }
 }

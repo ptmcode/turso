@@ -8,6 +8,13 @@ impl Typer<'_> {
     /// Resolve the target before the operand (transformTypeCast).
     pub(super) fn cast(&self, operand: &Expr, name: &ast::Type) -> Result<TypedExpr> {
         let target = self.named_type(name)?;
+        let oid = i64::from(target.id.0);
+        let base = self.base(oid)?;
+        if get_element_type(self.catalog, base) != 0 {
+            if let Some(value) = self.array_input(operand, Some((base, target.modifier.0)))? {
+                return self.convert(value, target, Coercion::Explicit);
+            }
+        }
         let input = self.typed(operand)?;
         self.convert(input, target, Coercion::Explicit)
     }
@@ -62,6 +69,45 @@ impl Typer<'_> {
         }
         Ok(result)
     }
+
+    pub(super) fn common(&self, items: &[TypedExpr], context: &str) -> Result<i64> {
+        let types = items.iter().map(TypedExpr::oid).collect::<Vec<_>>();
+        if types.is_empty() {
+            return Err(reject("42804", "common type"));
+        }
+        resolve::generic::select_common_type(self.catalog, &types)?.map_err(|(a, b)| {
+            reject(
+                "42804",
+                format!(
+                    "{context} types {} and {} cannot be matched",
+                    self.catalog.format_type_name(a),
+                    self.catalog.format_type_name(b)
+                ),
+            )
+        })
+    }
+
+    pub(super) fn convert_common(
+        &self,
+        value: TypedExpr,
+        target: i64,
+        context: &str,
+    ) -> Result<TypedExpr> {
+        let source = value.oid();
+        self.convert(value, ty(target), Coercion::Implicit)
+            .map_err(|e| match e {
+                Error::Rejected(ref reason) if reason.sqlstate() == "42846" => reject(
+                    "42846",
+                    format!(
+                        "{context} could not convert type {} to {}",
+                        self.catalog.format_type_name(source),
+                        self.catalog.format_type_name(target)
+                    ),
+                ),
+                _ => e,
+            })
+    }
+
     pub(super) fn convert(
         &self,
         mut input: TypedExpr,

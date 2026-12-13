@@ -189,6 +189,14 @@ impl TypedExpr {
     fn oid(&self) -> i64 {
         i64::from(self.ty.id.0)
     }
+    // nodeFuncs.c exprTypmod. A common modifier survives only when all
+    // converted alternatives have the same type and modifier.
+    fn common_modifier(values: &[Self]) -> TypeMod {
+        match values.first() {
+            Some(first) if values.iter().all(|e| e.ty == first.ty) => first.ty.modifier,
+            _ => TypeMod::NONE,
+        }
+    }
     fn with_modifier(mut self, modifier: i32) -> Self {
         self.ty.modifier = TypeMod(modifier);
         self
