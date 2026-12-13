@@ -439,6 +439,13 @@ fn analysis_only() {
 
 #[test]
 #[ignore = "requires PG_DSN"]
+fn expanded_regressions() {
+    let mut lines = include_str!("expanded.cases").lines();
+    assert_eq!(run("expanded", lines.next().unwrap(), lines), 0);
+}
+
+#[test]
+#[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
     let ddl = lines.next().unwrap();
