@@ -1,4 +1,5 @@
 //! Run explicitly with --ignored. A missing reference is a test failure.
+mod guided;
 #[path = "../../../frontend/tests/type_differential/live_pg.rs"]
 mod live_pg;
 mod snapshot;
@@ -371,15 +372,36 @@ fn generated() {
         .parse::<usize>()
         .unwrap();
     let wrong = std::env::var("WRONG_ARGS").unwrap_or_else(|_| "1".into()) != "0";
-    run_generated(seed, count, wrong, std::env::var_os("SAVE_CASES"));
+    let mut guide = match std::env::var("GUIDED").as_deref() {
+        Ok("1") => Some(guided::Guide::default()),
+        Ok("0") | Err(_) => None,
+        _ => panic!("GUIDED must be 0 or 1"),
+    };
+    run_generated(
+        seed,
+        count,
+        wrong,
+        guide.as_mut(),
+        std::env::var_os("SAVE_CASES"),
+    );
 }
 
-fn run_generated(seed: u64, count: usize, wrong: bool, save: Option<std::ffi::OsString>) {
+fn run_generated(
+    seed: u64,
+    count: usize,
+    wrong: bool,
+    mut guide: Option<&mut guided::Guide>,
+    save: Option<std::ffi::OsString>,
+) {
     let pg = connection(LivePg::connect_from_env());
     let source = Snapshot::read(&pg);
     let mut generator = generator::Generator::new(seed, wrong, &source);
     let ddl = generator.create_table_sql(true);
-    let label = format!("seed={seed} wrong={}", u8::from(wrong));
+    let label = format!(
+        "seed={seed} wrong={} guided={}",
+        u8::from(wrong),
+        u8::from(guide.is_some())
+    );
     let mut save = save.map(|path| std::fs::File::create(path).unwrap());
     use std::io::Write;
     if let Some(file) = &mut save {
@@ -387,15 +409,22 @@ fn run_generated(seed: u64, count: usize, wrong: bool, save: Option<std::ffi::Os
     }
     let mut seen = std::collections::HashSet::new();
     let mut remaining = count;
-    let failures = run_with(&label, &ddl, |_| {
+    let failures = run_with(&label, &ddl, |coverage| {
         if remaining == 0 {
+            if let Some(g) = &mut guide {
+                g.report(coverage);
+            }
             return None;
         }
         remaining -= 1;
         generator.wrong_args = wrong && generator.r.one_in(3);
-        let case = generator.begin_case(true);
-        let expr = generator.expression();
-        let sql = format!("SELECT {expr} AS c{} LIMIT 1", case.from);
+        let sql = if let Some(g) = &mut guide {
+            g.generate(&source, &mut generator, coverage)
+        } else {
+            let case = generator.begin_case(true);
+            let expr = generator.expression();
+            format!("SELECT {expr} AS c{} LIMIT 1", case.from)
+        };
         if let Some(file) = &mut save {
             writeln!(file, "{sql}").unwrap();
         }
