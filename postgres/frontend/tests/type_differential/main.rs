@@ -54,14 +54,18 @@ fn result_column_types_agree_with_postgres() {
         let case = generator.begin_case(true);
         let expression = generator.expression();
         let select = format!("SELECT {expression} AS c{} LIMIT 1", case.from);
-        let expected = match pg.describe(&select) {
-            Ok((columns, _)) => Expected::Value(columns[0]),
-            Err(error) => Expected::Error(error),
-        };
-        let expected = skip_where_the_parser_differs(&select, expected);
-        run.compare(&select, expected, ask_tursopg(&tursopg, &select));
+        compare_statement(&pg, &tursopg, &mut run, &select);
     }
     run.finish();
+}
+
+fn compare_statement(pg: &LivePg, tursopg: &Connection, run: &mut Run, sql: &str) {
+    let expected = match pg.describe(sql) {
+        Ok((columns, _)) => Expected::Value(columns[0]),
+        Err(error) => Expected::Error(error),
+    };
+    let expected = skip_where_the_parser_differs(sql, expected);
+    run.compare(sql, expected, ask_tursopg(tursopg, sql));
 }
 
 fn ask_tursopg(tursopg: &Connection, select: &str) -> Answer {
