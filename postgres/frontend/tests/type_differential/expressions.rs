@@ -157,3 +157,49 @@ fn string(r: &mut Lcg, depth: usize) -> String {
         _ => format!("({arg} || '{k}')"),
     }
 }
+
+/// Exercise both directions of inference, including parameters whose first
+/// appearance gives no type, and expressions that cannot converge on one.
+pub fn parameterized() -> (u64, Vec<String>) {
+    let seed = std::env::var("SEED")
+        .unwrap_or_else(|_| "42".into())
+        .parse()
+        .unwrap();
+    let count = std::env::var("GEN_CASES")
+        .unwrap_or_else(|_| "512".into())
+        .parse()
+        .unwrap();
+    let mut rng = Lcg(seed);
+    let queries = (0..count)
+        .map(|index| {
+            let x = integer(&mut rng, 2);
+            let t = string(&mut rng, 2);
+            let col = rng.pick(&["i", "b", "t", "n", "flag", "a"]);
+            let ty = rng.pick(&["int", "bigint", "numeric", "float8", "text", "date", "bool"]);
+            let target = match index % 20 {
+                0 => format!("$1 + ({x}), $1"),
+                1 => format!("({x}) * $2, $1::bigint, $2"),
+                2 => format!("CASE WHEN $1 THEN {x} ELSE $2 END, $2"),
+                3 => format!("coalesce($1, {col}), $1"),
+                4 => format!("$1 = {col}, $1"),
+                5 => format!("$1::{ty}, $1, pg_typeof($1)"),
+                6 => format!("ARRAY[$1, {x}], $1"),
+                7 => format!("$1 || {t}, $1"),
+                8 => format!("lower($1), $1 = {t}"),
+                9 => format!("(SELECT $1 + {x}), $1"),
+                10 => format!("$1 BETWEEN {x} AND $2, $2"),
+                11 => format!("$1 IN ({x}, $2), $2"),
+                12 => format!("$1 IS NULL, $1::{ty}"),
+                13 => format!("$1::{ty}, $1::int"),
+                14 => format!("$1, $1 = {col}"),
+                15 => format!("$2::{ty}"),
+                16 => format!("$1 + $2, {x}"),
+                17 => format!("pg_typeof($1), {x}"),
+                18 => format!("$1::{ty}, $2::text, $1, $2"),
+                _ => format!("CASE WHEN flag THEN $1 ELSE {t} END"),
+            };
+            format!("SELECT {target} FROM ty")
+        })
+        .collect();
+    (seed, queries)
+}

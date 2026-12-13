@@ -782,6 +782,20 @@ fn session_types() {
 
 #[test]
 #[ignore = "requires PG_DSN"]
+fn inferred_parameters() {
+    let (seed, sql) = expressions::parameterized();
+    assert_eq!(
+        run(
+            &format!("parameters seed={seed}"),
+            &format!("CREATE TEMP {}", expressions::TABLE),
+            sql.iter().map(String::as_str)
+        ),
+        0
+    );
+}
+
+#[test]
+#[ignore = "requires PG_DSN"]
 fn literal_inputs() {
     let mut lines = include_str!("literals.cases").lines();
     let ddl = lines.next().unwrap();
