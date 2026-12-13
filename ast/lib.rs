@@ -806,8 +806,7 @@ pub enum Expr {
     /// A constant typed by the dialect (PostgreSQL's Const). Not SQL syntax.
     TypedConst { value: Literal, ty: DialectType },
     /// A function call chosen by the dialect (PostgreSQL's OpExpr or FuncExpr).
-    /// Operators and casts are calls too. Not SQL syntax. The arguments are
-    /// typed nodes or columns.
+    /// Operators and casts are calls too. An argument can be a subquery.
     TypedCall {
         function: FunctionId,
         args: Vec<Box<Expr>>,

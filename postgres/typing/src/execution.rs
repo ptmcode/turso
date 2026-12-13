@@ -334,6 +334,16 @@ fn call(
     if !engine.has_function(function, args.len()) {
         return Err(Unsupported::NotImplemented);
     }
+    assert!(
+        args.iter().all(|arg| matches!(
+            arg,
+            ast::Expr::TypedConst { .. }
+                | ast::Expr::TypedCall { .. }
+                | ast::Expr::Column { .. }
+                | ast::Expr::Register { .. }
+        )),
+        "an operator or cast has an untyped argument"
+    );
     Ok(ast::Expr::TypedCall {
         function,
         args: args.into_iter().map(Box::new).collect(),

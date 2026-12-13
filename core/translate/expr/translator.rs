@@ -3460,20 +3460,8 @@ fn translate_typed_call(
     target_register: usize,
     resolver: &Resolver,
 ) -> Result<usize> {
-    // The typer types all nodes of an expression or none. An untyped argument
-    // means a rewrite broke that. A register holds a value that a statement
-    // assigns to a column. Its type is the dialect type of the expression that
-    // computed the value (dialect_assignment_cast).
-    turso_assert!(
-        args.iter().all(|arg| matches!(
-            arg.as_ref(),
-            ast::Expr::TypedConst { .. }
-                | ast::Expr::TypedCall { .. }
-                | ast::Expr::Column { .. }
-                | ast::Expr::Register { .. }
-        )),
-        "a typed call has an untyped argument"
-    );
+    // Argument expressions can still need ordinary lowering, for example
+    // a scalar subquery passed to a function chosen by the dialect.
     let func = resolver.resolve_function_id(function, args.len())?;
     let start = program.alloc_registers(args.len());
     for (i, arg) in args.iter().enumerate() {
