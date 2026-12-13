@@ -58,18 +58,15 @@ pub fn funcname_get_candidates(
 
         let variadic = pronargs <= nargs && procform.variadic != INVALID_OID;
 
-        if pronargs > nargs {
-            if nargs + procform.default_count < pronargs {
-                continue;
-            }
-            return Err(Reason::Defaults);
-        }
-
-        if pronargs != nargs && !variadic {
+        if nargs + procform.default_count < pronargs {
             continue;
         }
 
-        let mut args = proargtypes.to_vec();
+        if pronargs < nargs && !variadic {
+            continue;
+        }
+
+        let mut args = proargtypes[..nargs.min(pronargs)].to_vec();
         let nvargs = if variadic {
             args.truncate(pronargs - 1);
             args.resize(nargs, procform.variadic);
