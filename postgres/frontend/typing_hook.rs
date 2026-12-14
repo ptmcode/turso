@@ -157,6 +157,36 @@ fn lower(
                 ty: binding.result,
             });
         }
+        (
+            kind,
+            Expr::Cast {
+                expr: operand,
+                type_name: Some(name),
+            },
+        ) if name.size.is_none()
+            && !name.is_array()
+            && matches!(binding.result.id.0, 20 | 21 | 23) =>
+        {
+            if let Kind::Coerce(turso_pg_typing::resolve::ArgCoercion::Function(oid)) = kind {
+                let function = ast::FunctionId(*oid as u32);
+                if conn.syms.read().resolve_function_id(function, 1).is_some() {
+                    return Ok(Expr::TypedCall {
+                        function,
+                        args: vec![operand.clone()],
+                        result: binding.result.id,
+                        comparison: None,
+                    });
+                }
+            } else if matches!(
+                kind,
+                Kind::Column { .. }
+                    | Kind::Parameter(_)
+                    | Kind::Operator { .. }
+                    | Kind::Constant(ast::Literal::Numeric(_))
+            ) {
+                return Ok(*operand.clone());
+            }
+        }
         _ => {}
     }
     Ok(expr)
