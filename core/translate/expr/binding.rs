@@ -650,7 +650,7 @@ fn type_bound_expr(
 /// [choose_sql_functions] for `expr`, a bound expression that the dialect has
 /// not typed yet. Does nothing when the binding met no call of an SQL
 /// function.
-fn choose_sql_functions_of_typed_arguments(
+fn inline_bound_calls(
     binding: &mut NameBinding<'_, '_, '_>,
     expr: &mut Expr,
     scope: &BindScope<'_>,
@@ -1287,7 +1287,7 @@ fn bind_named_window(
             .iter_mut()
             .chain(bound.order_by.iter_mut().map(|(expr, _, _)| expr))
         {
-            choose_sql_functions_of_typed_arguments(binding, expr, scope, resolver)?;
+            inline_bound_calls(binding, expr, scope, resolver)?;
             read_literal_operands(expr, binding.tables.as_deref(), resolver)?;
             check_custom_types(expr, binding.tables.as_deref(), resolver)?;
         }
@@ -1403,7 +1403,7 @@ fn settle_call_before_listing(
     resolver: &Resolver<'_>,
 ) -> Result<()> {
     for_each_child_mut(expr, &mut |part| {
-        choose_sql_functions_of_typed_arguments(binding, part, scope, resolver)?;
+        inline_bound_calls(binding, part, scope, resolver)?;
         read_literal_operands(part, binding.tables.as_deref(), resolver)
     })?;
     resolver.catalog.dialect.typing().type_expr(
