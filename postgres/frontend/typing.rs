@@ -383,7 +383,16 @@ fn declared_function_type(
     };
     match func {
         Func::Scalar(ScalarFunc::Array) => {
-            ExprType::array(common_type(args.iter().map(|arg| arg.as_ref()), typer), 1)
+            let element = common_type(args.iter().map(|arg| arg.as_ref()), typer);
+            ExprType::array(
+                match element {
+                    ExprType::Null | ExprType::Untyped if !args.is_empty() => {
+                        registered(typer, "text")
+                    }
+                    ty => ty,
+                },
+                1,
+            )
         }
         Func::Scalar(ScalarFunc::StringToArray) => {
             ExprType::array(ExprType::Builtin(BuiltinType::Text), 1)
