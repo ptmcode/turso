@@ -2874,7 +2874,7 @@ impl PostgreSQLTranslator {
         };
 
         let target_list = &select.target_list;
-        if target_list.is_empty() {
+        if target_list.is_empty() && self.analysis.is_none() {
             return Err(ParseError::sqlstate(
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
                 "SELECT requires at least one column or expression".to_string(),
@@ -3093,7 +3093,7 @@ impl PostgreSQLTranslator {
         };
 
         let target_list = &select.target_list;
-        if target_list.is_empty() {
+        if target_list.is_empty() && self.analysis.is_none() {
             return Err(ParseError::sqlstate(
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
                 "SELECT requires at least one column or expression".to_string(),
