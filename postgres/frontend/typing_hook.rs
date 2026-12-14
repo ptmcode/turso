@@ -128,6 +128,18 @@ impl<'a> SessionCatalog<'a> {
                 step: report.message,
             }
         };
+        // Engine sequences have no pg_class row. The sequence operation
+        // looks them up by name and checks access before it runs.
+        if oid == 2205
+            && text.starts_with("__turso_internal_")
+            && self
+                .conn
+                .current_schema()
+                .get_sequence(turso_core::NamespaceId::ROOT, text)
+                .is_some()
+        {
+            return Ok(());
+        }
         if let Some(read) = crate::pg_type::type_input(oid) {
             return read(Some(self.conn), text).map(|_| ()).map_err(error);
         }
