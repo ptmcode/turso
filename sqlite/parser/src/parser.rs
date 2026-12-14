@@ -3898,7 +3898,10 @@ impl<'a> Parser<'a> {
         let tok = eat_expect!(self, TK_LP, TK_AS);
 
         match tok.token_type {
-            TK_AS => Ok(CreateTableBody::AsSelect(self.parse_select()?)),
+            TK_AS => Ok(CreateTableBody::AsSelect {
+                select: self.parse_select()?,
+                column_types: None,
+            }),
             TK_LP => {
                 let mut columns = list_with_first(self.parse_column_definition(false)?);
                 let mut generated_count = 0;
@@ -12200,7 +12203,7 @@ mod tests {
                         name: Name::exact("foo".to_owned()),
                         alias: None,
                     },
-                    body: CreateTableBody::AsSelect(Select {
+                    body: CreateTableBody::AsSelect { column_types: None, select: Select {
                         with: None,
                         body: SelectBody {
                             select: OneSelect::Select {
@@ -12217,7 +12220,7 @@ mod tests {
                         },
                         order_by: vec![],
                         limit: None,
-                    }),
+                    }},
                 })],
             ),
             (

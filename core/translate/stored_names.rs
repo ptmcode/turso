@@ -137,7 +137,7 @@ fn bind_names_in_table_body(body: &mut ast::CreateTableBody, resolver: &Resolver
             }
             Ok(bound)
         }
-        ast::CreateTableBody::AsSelect(_) => Ok(false),
+        ast::CreateTableBody::AsSelect { .. } => Ok(false),
     }
 }
 

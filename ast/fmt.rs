@@ -1917,7 +1917,7 @@ impl WriteSql for CreateTableBody {
                 }
                 Ok(())
             }
-            Self::AsSelect(select) => {
+            Self::AsSelect { select, .. } => {
                 s.keyword("AS")?;
                 select.write_sql(s, context)
             }

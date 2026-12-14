@@ -2099,7 +2099,11 @@ pub enum CreateTableBody {
         options: TableOptions,
     },
     /// `AS` select
-    AsSelect(Select),
+    AsSelect {
+        select: Select,
+        /// Column declarations supplied by statement analysis, in output order.
+        column_types: Option<Vec<Type>>,
+    },
 }
 
 /// Table column definition

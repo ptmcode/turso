@@ -1876,7 +1876,7 @@ pub fn visit_stmt<V: AstVisitor>(stmt: &ast::Stmt, visitor: &mut V) -> Result<()
             }
         }
         ast::Stmt::CreateTable {
-            body: ast::CreateTableBody::AsSelect(select),
+            body: ast::CreateTableBody::AsSelect { select, .. },
             ..
         } => visit_select(select, visitor)?,
         ast::Stmt::AlterTable(_)

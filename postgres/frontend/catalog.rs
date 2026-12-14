@@ -1164,7 +1164,7 @@ fn canonical_table_sql_ast(dialect: &PostgresDialect, sql: &str) -> Result<ast::
 fn table_columns(body: &ast::CreateTableBody) -> &[ast::ColumnDefinition] {
     match body {
         ast::CreateTableBody::ColumnsAndConstraints { columns, .. } => columns,
-        ast::CreateTableBody::AsSelect(_) => &[],
+        ast::CreateTableBody::AsSelect { .. } => &[],
     }
 }
 

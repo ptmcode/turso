@@ -1288,7 +1288,7 @@ pub fn format_table_sql(tbl_name: &QualifiedName, body: &CreateTableBody) -> Res
             tbl_name.name.as_ident(),
             body
         )),
-        CreateTableBody::AsSelect(_) => {
+        CreateTableBody::AsSelect { .. } => {
             crate::bail_parse_error!("CREATE TABLE AS SELECT is not supported")
         }
     }

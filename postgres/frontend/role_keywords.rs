@@ -35,7 +35,7 @@ pub(crate) fn restore_in_stmt(stmt: &mut ast::Stmt) -> Result<()> {
                 }
                 Ok(())
             }
-            ast::CreateTableBody::AsSelect(select) => restore_in_select(select),
+            ast::CreateTableBody::AsSelect { select, .. } => restore_in_select(select),
         },
         ast::Stmt::CreateView { select, .. } | ast::Stmt::CreateMaterializedView { select, .. } => {
             restore_in_select(select)

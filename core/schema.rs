@@ -8225,7 +8225,7 @@ pub fn create_table(
                 cols.try_push(col)?;
             }
         }
-        CreateTableBody::AsSelect(_) => {
+        CreateTableBody::AsSelect { .. } => {
             crate::bail_parse_error!("CREATE TABLE AS SELECT is not supported")
         }
     };

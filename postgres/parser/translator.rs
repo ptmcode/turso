@@ -2433,7 +2433,10 @@ impl PostgreSQLTranslator {
             temporary: false,
             if_not_exists,
             tbl_name,
-            body: ast::CreateTableBody::AsSelect(select),
+            body: ast::CreateTableBody::AsSelect {
+                select,
+                column_types: None,
+            },
         })
     }
 

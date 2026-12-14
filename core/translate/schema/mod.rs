@@ -1620,7 +1620,7 @@ pub fn translate_create_table(
     // For CTAS, extract the SELECT, determine column info, and convert to a
     // regular ColumnsAndConstraints body + separate SELECT for data insertion.
     let (body, ctas_info) = match body {
-        ast::CreateTableBody::AsSelect(select) => {
+        ast::CreateTableBody::AsSelect { select, .. } => {
             let (info, col_defs) = derive_ctas_schema(
                 select,
                 &resolver
