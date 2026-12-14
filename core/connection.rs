@@ -1339,7 +1339,10 @@ impl Connection {
 
             let (cmd, byte_offset_end) = {
                 crate::stack::trace_stack!("parse");
-                self.parse_sql_as(sql, text)?
+                match text {
+                    SqlText::Dialect => self.dialect().parse_for_prepare(self, sql)?,
+                    SqlText::Engine => self.dialect().parse_internal(sql)?,
+                }
             };
             let cmd = match cmd {
                 Some(cmd) => cmd,

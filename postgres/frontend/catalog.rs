@@ -94,7 +94,11 @@ impl PostgresDialect {
         PostgresDialect { typing }
     }
 
-    fn parse_statement(&self, sql: &str) -> Result<(Option<ast::Cmd>, usize)> {
+    fn parse_statement(
+        &self,
+        conn: Option<&Arc<Connection>>,
+        sql: &str,
+    ) -> Result<(Option<ast::Cmd>, usize)> {
         // Engine-generated helper statements and pragmas are canonical SQLite
         // text that pg_query rejects, so anything the PostgreSQL parser cannot
         // handle falls back to SQLite parsing.
@@ -115,8 +119,19 @@ impl PostgresDialect {
         };
         let translator =
             turso_pg_parser::translator::PostgreSQLTranslator::new().with_source_text(sql);
+        let translator = if let Some(conn) = conn {
+            let mut types = crate::typing_hook::statement_types(conn, &parse_result, &[])?;
+            types.lowering(conn, translator)?
+        } else {
+            translator
+        };
         match translator.translate_with_prereqs(&parse_result) {
-            Ok(translated) => Ok((Some(translated.cmd), consumed)),
+            Ok(translated) => {
+                Ok((Some(translated.cmd), consumed))
+            }
+            Err(e) if conn.is_some() && turso_pg_parser::is_query(&parse_result) => {
+                Err(crate::error::sql_parse_error(e))
+            }
             Err(_) => self.parse_internal(sql),
         }
     }
@@ -148,7 +163,15 @@ impl Dialect for PostgresDialect {
     }
 
     fn parse(&self, sql: &str) -> Result<(Option<turso_core::ast::Cmd>, usize)> {
-        self.parse_statement(sql)
+        self.parse_statement(None, sql)
+    }
+
+    fn parse_for_prepare(
+        &self,
+        conn: &Arc<Connection>,
+        sql: &str,
+    ) -> Result<(Option<ast::Cmd>, usize)> {
+        self.parse_statement(Some(conn), sql)
     }
 
     fn parse_internal(&self, sql: &str) -> Result<(Option<turso_core::ast::Cmd>, usize)> {
