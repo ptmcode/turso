@@ -658,7 +658,7 @@ pub enum Expr {
         within_group: Vec<SortedColumn>,
         /// `FILTER`
         filter_over: FunctionTail,
-        /// The schema expression that holds the call. Name binding sets it.
+        /// The result of statement analysis and the schema context set by name binding.
         #[cfg_attr(feature = "serde", serde(default))]
         schema_expr: CallBinding,
     },
@@ -668,7 +668,7 @@ pub enum Expr {
         name: Name,
         /// `FILTER`
         filter_over: FunctionTail,
-        /// The schema expression that holds the call. Name binding sets it.
+        /// The result of statement analysis and the schema context set by name binding.
         #[cfg_attr(feature = "serde", serde(default))]
         schema_expr: CallBinding,
     },
@@ -2912,19 +2912,23 @@ pub enum SchemaExprKind {
     ColumnDefault,
 }
 
-/// The [SchemaExprKind] of a function call, or None for a call that is not in
-/// a schema expression. Two calls that differ only here are equal, as
-/// SQLite's sqlite3ExprCompare does not compare `op2` of a function, so an
-/// index expression still matches the same call in a query.
+/// The binding of a function call. Ignore the schema context when matching
+/// an index expression to the same call in a query.
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CallBinding {
     pub schema: Option<SchemaExprKind>,
+    /// The function selected before name binding or inlining.
+    pub function: Option<FunctionId>,
+    /// The resolved result before the call is mapped to a storage function.
+    pub result: Option<DialectType>,
+    /// The call already names its implementation and has its argument casts.
+    pub lowered: bool,
 }
 
 impl PartialEq for CallBinding {
-    fn eq(&self, _other: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        self.function == other.function && self.result == other.result
     }
 }
 
