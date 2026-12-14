@@ -193,6 +193,7 @@ fn lower(
                     schema_expr.lowered = true;
                 }
             }
+            schema_expr.function = Some(ast::FunctionId(*oid));
             schema_expr.result = Some(binding.result);
         }
         (Kind::Function { .. }, Expr::FunctionCallStar { schema_expr, .. }) => {

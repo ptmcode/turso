@@ -1391,10 +1391,6 @@ test function-of-a-schema-is-not-found-without-the-schema {
 expect error {
     function answer\(\) does not exist
 }
-@sqlstate 42883
-expect @tursopg error {
-    no such function: answer
-}
 
 test functions-with-the-same-name-and-different-numbers-of-parameters {
     CREATE FUNCTION pick(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
@@ -1592,10 +1588,6 @@ test call-of-a-dropped-function-errors {
 @sqlstate 42883
 expect error {
     function answer\(\) does not exist
-}
-@sqlstate 42883
-expect @tursopg error {
-    no such function: answer
 }
 
 test drop-function-that-does-not-exist-errors {
@@ -1889,10 +1881,6 @@ test call-of-a-sql-function-with-within-group-errors {
 @sqlstate 42883
 expect error {
     function one\(integer, integer\) does not exist
-}
-@sqlstate 42883
-expect @tursopg error {
-    no such function: one
 }
 
 test call-of-a-sql-function-with-a-parameter-for-the-term-of-within-group-errors {
@@ -2272,6 +2260,17 @@ expect {
     public.f 1
 }
 
+test analysis-chooses-the-function-before-nullif-is-lowered {
+    CREATE SCHEMA s;
+    CREATE FUNCTION public.f(x int) RETURNS text LANGUAGE sql AS $$ SELECT 'public.f ' || x $$;
+    CREATE FUNCTION s.f(x text) RETURNS text LANGUAGE sql AS $$ SELECT 's.f ' || x $$;
+    SET search_path = public, s;
+    SELECT f(NULLIF('x', 'a')), f(NULLIF(2, 1));
+}
+expect {
+    s.f x|public.f 2
+}
+
 test the-types-of-the-arguments-choose-the-function-in-either-order-of-the-search-path {
     CREATE SCHEMA s;
     CREATE FUNCTION public.f(x int) RETURNS text LANGUAGE sql AS $$ SELECT 'public.f ' || x $$;
@@ -2307,10 +2306,6 @@ expect {
     a
 }
 
-# tursopg gives the result of some functions and operators a type of the
-# engine, which stands for more than one type of PostgreSQL. It does not choose
-# a function from such a type.
-@compat-gap "syntax:create-function"
 test the-result-of-a-function-with-an-engine-type-does-not-choose-the-function {
     CREATE SCHEMA s;
     CREATE TABLE t (i integer, x text);
@@ -2323,10 +2318,7 @@ test the-result-of-a-function-with-an-engine-type-does-not-choose-the-function {
 expect {
     s.f a
 }
-@sqlstate 0A000
-expect @tursopg error {}
 
-@compat-gap "syntax:create-function"
 test the-result-of-an-operator-with-an-engine-type-does-not-choose-the-function {
     CREATE SCHEMA s;
     CREATE TABLE t (i integer, x text);
@@ -2339,12 +2331,9 @@ test the-result-of-an-operator-with-an-engine-type-does-not-choose-the-function 
 expect {
     s.f az
 }
-@sqlstate 0A000
-expect @tursopg error {}
 
 # PostgreSQL gives CURRENT_USER the type name, and calls the function that
 # takes a name. tursopg gives it a type of the engine.
-@compat-gap "syntax:create-function"
 test a-role-keyword-for-a-name-that-two-schemas-define-for-name-and-text {
     CREATE SCHEMA s;
     CREATE FUNCTION public.f(x name) RETURNS text LANGUAGE sql AS $$ SELECT 'public.f(name)' || substr(x::text, 1, 0) $$;
@@ -2355,8 +2344,6 @@ test a-role-keyword-for-a-name-that-two-schemas-define-for-name-and-text {
 expect {
     public.f(name)
 }
-@sqlstate 0A000
-expect @tursopg error {}
 
 test the-types-choose-the-function-inside-an-aggregate-and-a-window-call {
     CREATE SCHEMA s;
@@ -2438,7 +2425,6 @@ expect {
 
 # The column of unnest has the type of the elements of the array in
 # PostgreSQL. It has no type in tursopg.
-@compat-gap "syntax:create-function"
 test a-column-of-unnest-for-a-name-that-two-schemas-define-with-other-types {
     CREATE SCHEMA s;
     CREATE FUNCTION public.f(x int) RETURNS text LANGUAGE sql AS $$ SELECT 'public.f ' || x $$;
@@ -2450,10 +2436,7 @@ expect {
     public.f 1
     public.f 2
 }
-@sqlstate 0A000
-expect @tursopg error {}
 
-@compat-gap "syntax:create-function"
 test a-column-of-unnest-of-another-type-than-the-parameter {
     CREATE FUNCTION add_one(x int) RETURNS int LANGUAGE sql AS 'SELECT x + 1';
     SELECT add_one(x) FROM unnest(ARRAY[true]) AS x;
@@ -2462,13 +2445,9 @@ test a-column-of-unnest-of-another-type-than-the-parameter {
 expect error {
     function add_one\(boolean\) does not exist
 }
-expect @tursopg {
-    2
-}
 
 # PostgreSQL chooses the function for the column of a table function too. Such
 # a column has no type in tursopg.
-@compat-gap "syntax:create-function"
 test a-column-of-a-table-function-for-a-name-that-two-schemas-define-with-other-types {
     CREATE SCHEMA s;
     CREATE FUNCTION public.f(x int) RETURNS text LANGUAGE sql AS $$ SELECT 'public.f ' || x $$;
@@ -2480,8 +2459,6 @@ expect {
     public.f 1
     public.f 2
 }
-@sqlstate 0A000
-expect @tursopg error {}
 
 # The body of a function is read before its arguments have types.
 @compat-gap "syntax:create-function"
@@ -3736,7 +3713,6 @@ expect @tursopg error {
 
 # PostgreSQL reads the text of a literal as the type of the parameter when
 # it analyzes the call, also when the body does not read the parameter.
-@compat-gap "syntax:create-function"
 test text-that-is-not-an-integer-for-a-parameter-that-the-body-does-not-read {
     CREATE FUNCTION one(x int) RETURNS int LANGUAGE sql AS 'SELECT 1';
     SELECT one('abc');
@@ -3745,11 +3721,7 @@ test text-that-is-not-an-integer-for-a-parameter-that-the-body-does-not-read {
 expect error {
     invalid input syntax for type integer: "abc"
 }
-expect @tursopg {
-    1
-}
 
-@compat-gap "syntax:create-function"
 test text-out-of-the-range-of-an-integer-for-a-parameter-that-the-body-does-not-read {
     CREATE FUNCTION one(x int) RETURNS int LANGUAGE sql AS 'SELECT 1';
     SELECT one('99999999999');
@@ -3758,11 +3730,7 @@ test text-out-of-the-range-of-an-integer-for-a-parameter-that-the-body-does-not-
 expect error {
     value "99999999999" is out of range for type integer
 }
-expect @tursopg {
-    1
-}
 
-@compat-gap "syntax:create-function"
 test text-that-is-not-a-date-for-a-parameter-that-the-body-does-not-read {
     CREATE FUNCTION kd(x date) RETURNS int LANGUAGE sql AS 'SELECT 1';
     SELECT kd('2020-13-45');
@@ -3770,9 +3738,6 @@ test text-that-is-not-a-date-for-a-parameter-that-the-body-does-not-read {
 @sqlstate 22008
 expect error {
     date/time field value out of range: "2020-13-45"
-}
-expect @tursopg {
-    1
 }
 
 test text-that-is-not-an-integer-for-a-parameter-that-the-body-reads-errors {
@@ -3786,9 +3751,6 @@ expect error {
 
 # GROUP BY
 
-# PostgreSQL compares the select list with the GROUP BY terms as they are
-# written. tursopg does not compare them, also when no function is called.
-@compat-gap "syntax:group-by"
 test select-list-column-that-only-a-call-in-group-by-reads-errors {
     CREATE FUNCTION id1(int) RETURNS int LANGUAGE sql AS $$SELECT $1$$;
     CREATE TABLE t (a int, b int);
@@ -3798,10 +3760,6 @@ test select-list-column-that-only-a-call-in-group-by-reads-errors {
 @sqlstate 42803
 expect error {
     column "t.a" must appear in the GROUP BY clause or be used in an aggregate function
-}
-expect @tursopg {
-    1
-    2
 }
 
 test call-in-the-select-list-of-a-column-of-group-by {
@@ -4063,10 +4021,6 @@ test prepared-statement-that-calls-a-dropped-function-errors {
 @sqlstate 42883
 expect error {
     function answer\(\) does not exist
-}
-@sqlstate 42883
-expect @tursopg error {
-    no such function: answer
 }
 
 # DROP FUNCTION
@@ -4656,10 +4610,6 @@ test call-with-another-number-of-arguments-errors {
 @sqlstate 42883
 expect error {
     function app\.answer\(integer\) does not exist
-}
-@sqlstate 42883
-expect @tursopg error {
-    no such function: app\.answer
 }
 
 test default-that-calls-a-function-that-does-not-exist-errors {
@@ -5319,7 +5269,6 @@ expect @tursopg error {
 }
 
 # PostgreSQL computes the cast when it analyzes the statement.
-@compat-gap "syntax:create-function"
 test cast-of-text-that-is-not-a-number-for-a-parameter-that-the-body-does-not-read-errors {
     CREATE FUNCTION k(x numeric) RETURNS int LANGUAGE sql AS 'SELECT 1';
     SELECT k('abc'::numeric);
@@ -5327,10 +5276,6 @@ test cast-of-text-that-is-not-a-number-for-a-parameter-that-the-body-does-not-re
 @sqlstate 22P02
 expect error {
     invalid input syntax for type numeric: "abc"
-}
-@sqlstate 0A000
-expect @tursopg error {
-    an argument of function k that is not a literal for parameter 1, which its body does not read is not supported
 }
 
 # Calls with the schema pg_catalog
@@ -5377,10 +5322,6 @@ test catalog-qualified-call-with-another-number-of-arguments-errors {
 @sqlstate 42883
 expect error {
     function pg_catalog\.nx\(integer, integer\) does not exist
-}
-@sqlstate 42883
-expect @tursopg error {
-    no such function: nx
 }
 
 # Calls in queries
@@ -6387,10 +6328,6 @@ test call-of-a-function-name-in-quotes-and-uppercase-with-a-schema-errors {
 @sqlstate 42883
 expect error {
     function public\.ONE\(\) does not exist
-}
-@sqlstate 42883
-expect @tursopg error {
-    no such function: public\.ONE
 }
 
 test call-of-a-built-in-function-name-in-quotes-and-uppercase-with-the-schema-pg-catalog-errors {
