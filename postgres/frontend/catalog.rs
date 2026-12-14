@@ -6767,7 +6767,7 @@ mod tests {
             .connect(ConnectOpts::new(SessionRole::Superuser))
             .unwrap();
         let rows = conn
-            .prepare("SELECT test_nan(), test_nan() IS NULL")
+            .prepare_sqlite("SELECT test_nan(), test_nan() IS NULL")
             .unwrap()
             .run_collect_rows()
             .unwrap();
@@ -7086,7 +7086,7 @@ mod tests {
                 vec![vec![Value::build_text("\"$user\", public")]]
             );
             let mut methods = conn
-                .prepare("SELECT amname FROM pg_am() ORDER BY amname")
+                .prepare_sqlite("SELECT amname FROM pg_am() ORDER BY amname")
                 .unwrap();
             assert_eq!(
                 methods.run_collect_rows().unwrap(),
@@ -7176,7 +7176,7 @@ mod tests {
         let check_columns = |conn: &Arc<Connection>| {
             for (name, _, selects_hidden) in views {
                 let columns = conn
-                    .prepare(format!(
+                    .prepare_sqlite(format!(
                         "SELECT name FROM pragma_table_info('{name}') ORDER BY cid"
                     ))
                     .unwrap()
@@ -7318,7 +7318,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 temp_conn
-                    .prepare("SELECT COUNT(*) FROM temp.pg_am")
+                    .prepare_sqlite("SELECT COUNT(*) FROM temp.pg_am")
                     .unwrap()
                     .run_collect_rows()
                     .unwrap(),
@@ -7563,7 +7563,7 @@ mod tests {
             .execute("CREATE TABLE users (id INTEGER, name TEXT)")
             .unwrap();
         let mut stmt = sqlite_conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .prepare_sqlite("SELECT name FROM sqlite_master WHERE type = 'table'")
             .unwrap();
         let mut found = false;
         loop {
