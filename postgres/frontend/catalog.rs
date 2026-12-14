@@ -3305,7 +3305,9 @@ pub(crate) fn custom_type(schema: &Schema, oid: i64) -> Option<(&TypeDef, bool)>
         let element = user_type_oid(ty.stored_name());
         if oid == element {
             Some((ty.as_ref(), false))
-        } else if oid == user_array_type_oid(element) && ty.enum_values().is_some() {
+        } else if oid == user_array_type_oid(element)
+            && (ty.enum_values().is_some() || ty.is_domain)
+        {
             Some((ty.as_ref(), true))
         } else {
             None
