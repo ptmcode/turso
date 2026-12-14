@@ -311,7 +311,8 @@ fn function_type(
     within_group: &[ast::SortedColumn],
     typer: &ExprTyper,
 ) -> ExprType {
-    let ty = declared_function_type(name, args, typer);
+    let types: Vec<_> = args.iter().map(|arg| typer.type_of(arg)).collect();
+    let ty = declared_function_type(name, args, &types, typer);
     if !matches!(ty, ExprType::Builtin(BuiltinType::Any)) {
         return ty;
     }
@@ -344,7 +345,7 @@ fn pg_proc_type(name: &str, args: &[&ast::Expr], typer: &ExprTyper) -> Option<Ex
         crate::resolve::FunctionName::built_in(name.to_ascii_lowercase().as_str()),
         &types,
     )? {
-        CallResult::Argument(index) => Some(argument_without_domain(args[index], typer)),
+        CallResult::Argument(index) => Some(argument_without_domain(typer.type_of(args[index]), typer)),
         CallResult::Type(result) => {
             let row = turso_pg_catalog::PgType::by_oid(u32::try_from(result).ok()?)?;
             typer.registered_type(row.typname)
@@ -354,8 +355,7 @@ fn pg_proc_type(name: &str, args: &[&ast::Expr], typer: &ExprTyper) -> Option<Ex
 
 /// The type of `arg`, as its base type when it is a domain: PostgreSQL
 /// resolves a domain argument as its base type.
-fn argument_without_domain(arg: &ast::Expr, typer: &ExprTyper) -> ExprType {
-    let ty = typer.type_of(arg);
+fn argument_without_domain(ty: ExprType, typer: &ExprTyper) -> ExprType {
     if typer.in_statement() {
         without_domain(ty, typer.schema())
     } else {
@@ -364,7 +364,7 @@ fn argument_without_domain(arg: &ast::Expr, typer: &ExprTyper) -> ExprType {
 }
 
 fn pg_proc_argument_type(arg: &ast::Expr, typer: &ExprTyper) -> Option<ArgType> {
-    match argument_without_domain(arg, typer) {
+    match argument_without_domain(typer.type_of(arg), typer) {
         ExprType::Untyped | ExprType::Null => Some(ArgType::Unknown),
         ExprType::Custom { type_def, .. } => {
             crate::catalog::registered_type_oid(type_def.stored_name()).map(ArgType::Known)
@@ -384,6 +384,7 @@ fn pg_proc_argument_type(arg: &ast::Expr, typer: &ExprTyper) -> Option<ArgType> 
 fn declared_function_type(
     name: &ast::Name,
     args: &[Box<ast::Expr>],
+    types: &[ExprType],
     typer: &ExprTyper,
 ) -> ExprType {
     let Ok(Some(func)) = typer.resolve_function(name.as_str(), args.len()) else {
@@ -407,39 +408,41 @@ fn declared_function_type(
         }
         Func::Scalar(ScalarFunc::Record) => typer.record_type(args),
         Func::Agg(AggFunc::ArrayAgg) => ExprType::array(
-            args.first()
-                .map_or(ExprType::Builtin(BuiltinType::Any), |arg| {
-                    typer.type_of(arg)
-                }),
+            types
+                .first()
+                .cloned()
+                .unwrap_or(ExprType::Builtin(BuiltinType::Any)),
             1,
         ),
-        Func::Window(WindowFunc::FirstValue | WindowFunc::LastValue | WindowFunc::NthValue) => args
-            .first()
-            .map_or(ExprType::Builtin(BuiltinType::Any), |arg| {
-                typer.type_of(arg)
-            }),
-        func => result_type(func.result_type(), args, typer),
+        Func::Window(WindowFunc::FirstValue | WindowFunc::LastValue | WindowFunc::NthValue) => {
+            types
+                .first()
+                .cloned()
+                .unwrap_or(ExprType::Builtin(BuiltinType::Any))
+        }
+        func => result_type(func.result_type(), args, types, typer),
     }
 }
 
 /// The type of a call to a function, from the way its result type follows
 /// from its arguments.
-fn result_type(result_type: ResultType, args: &[Box<ast::Expr>], typer: &ExprTyper) -> ExprType {
+fn result_type(
+    result_type: ResultType,
+    args: &[Box<ast::Expr>],
+    types: &[ExprType],
+    typer: &ExprTyper,
+) -> ExprType {
     let any = ExprType::Builtin(BuiltinType::Any);
     // A call with the wrong number of arguments is reported when it is translated.
-    let first_argument = || args.first().map(|arg| typer.type_of(arg));
+    let first_argument = || types.first().cloned();
     match result_type {
-        ResultType::Declared(return_type) => declared_return_type(return_type, args, typer),
+        ResultType::Declared(return_type) => declared_return_type(return_type, types, typer),
         ResultType::FirstArgument => first_argument().unwrap_or(any),
         // PostgreSQL resolves a domain argument as its base type.
-        ResultType::Argument(index) => args.get(index).map_or(any, |arg| {
-            let ty = typer.type_of(arg);
-            if typer.in_statement() {
-                without_domain(ty, typer.schema())
-            } else {
-                ty
-            }
-        }),
+        ResultType::Argument(index) => types
+            .get(index)
+            .cloned()
+            .map_or(any, |ty| argument_without_domain(ty, typer)),
         ResultType::OneOfTheArguments => common_type(args.iter().map(|arg| arg.as_ref()), typer),
         ResultType::OneOfTheIifValues => {
             common_type(iif_values(args).map(|arg| arg.as_ref()), typer)
@@ -462,15 +465,16 @@ fn result_type(result_type: ResultType, args: &[Box<ast::Expr>], typer: &ExprTyp
             None => any,
         },
         ResultType::RealForARealArgument => {
-            let is_real = |arg: &ast::Expr| {
-                matches!(typer.type_of(arg), ExprType::Builtin(BuiltinType::Real))
-            };
             // A text or blob is not an exact number, so it is converted to a real.
             let first_is_not_a_number = matches!(
                 first_argument(),
                 Some(ExprType::Builtin(BuiltinType::Text | BuiltinType::Blob))
             );
-            if first_is_not_a_number || args.iter().any(|arg| is_real(arg)) {
+            if first_is_not_a_number
+                || types
+                    .iter()
+                    .any(|ty| matches!(ty, ExprType::Builtin(BuiltinType::Real)))
+            {
                 ExprType::Builtin(BuiltinType::Real)
             } else {
                 any
@@ -509,7 +513,7 @@ fn is_subscript(expr: &ast::Expr) -> bool {
 /// The type of a call to a function that declares the type it returns.
 fn declared_return_type(
     return_type: ReturnType,
-    args: &[Box<ast::Expr>],
+    types: &[ExprType],
     typer: &ExprTyper,
 ) -> ExprType {
     match return_type {
@@ -530,10 +534,10 @@ fn declared_return_type(
         // An array of the type of the array argument: array_prepend(element,
         // array) and array_cat(array1, array2) take it second when the first
         // is not one.
-        ReturnType::Array => args
+        ReturnType::Array => types
             .iter()
-            .map(|arg| typer.type_of(arg))
-            .find(ExprType::is_array)
+            .find(|ty| ty.is_array())
+            .cloned()
             .unwrap_or_else(|| ExprType::array(ExprType::Builtin(BuiltinType::Any), 1)),
     }
 }
