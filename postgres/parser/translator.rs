@@ -88,6 +88,7 @@ type ScalarFunctionCheck = Box<dyn Fn(&str) -> bool>;
 /// Says whether the type with this name takes no modifier: its `typmodin` in
 /// `pg_type` is 0.
 type TypeModifierCheck = Box<dyn Fn(&str, &[i64]) -> Result<(), ParseError>>;
+type LowerExpression = Box<dyn Fn(i32, ast::Expr) -> Result<ast::Expr, ParseError>>;
 type InternalFunctionCheck = Box<dyn Fn(&str) -> bool>;
 
 /// A function that returns what the schema of a table uses a name for. Its
@@ -112,6 +113,7 @@ pub struct NameUse {
 #[derive(Default)]
 pub struct PostgreSQLTranslator {
     analysis: Option<std::cell::RefCell<Vec<analysis::Syntax>>>,
+    lower: Option<LowerExpression>,
     analysis_relations: std::cell::RefCell<Vec<(Option<String>, String)>>,
     translating_index: std::cell::Cell<bool>,
     /// Set while a CREATE TABLE or ALTER TABLE statement is being translated.
@@ -144,6 +146,15 @@ pub struct PostgreSQLTranslator {
 }
 
 impl PostgreSQLTranslator {
+    /// Applies the decisions made for the same expression in the parsed query.
+    pub fn with_lowering(
+        mut self,
+        lower: impl Fn(i32, ast::Expr) -> Result<ast::Expr, ParseError> + 'static,
+    ) -> Self {
+        self.lower = Some(Box::new(lower));
+        self
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -4027,6 +4038,21 @@ impl PostgreSQLTranslator {
         if self.analysis.is_some() && literal {
             if let Some(Node::AConst(c)) = &node.node {
                 return Ok(self.syntax_expr(analysis::Syntax::Literal(c.location), vec![expr]));
+            }
+        }
+        if let Some(lower) = &self.lower {
+            let location = match &node.node {
+                Some(Node::AExpr(e)) if e.kind() == pg_query::protobuf::AExprKind::AexprOp => {
+                    e.location
+                }
+                Some(Node::FuncCall(f)) => f.location,
+                Some(Node::AArrayExpr(a)) => a.location,
+                Some(Node::TypeCast(c)) => c.location,
+                Some(Node::AConst(c)) if literal => c.location,
+                _ => return Ok(expr),
+            };
+            if location >= 0 {
+                return lower(location, expr);
             }
         }
         Ok(expr)
