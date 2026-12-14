@@ -205,6 +205,23 @@ impl<'a> SessionCatalog<'a> {
         }
         for ns in crate::session::relation_lookup_namespaces(self.conn, schema) {
             let id = ns.target.id;
+            if self
+                .conn
+                .with_schema(ns.database_id(), |s| s.get_sequence(id, name).is_some())
+            {
+                let table = crate::catalog::sequence_table();
+                return Ok(Some(Relation {
+                    namespace: crate::namespace::namespace_oid(id),
+                    name: name.to_owned(),
+                    relkind: Some('S'),
+                    columns: table
+                        .columns()
+                        .iter()
+                        .map(|c| self.column(name, c))
+                        .collect::<Result<_>>()?,
+                    ..Default::default()
+                }));
+            }
             let table = self
                 .conn
                 .with_schema(ns.database_id(), |s| s.get_table(id, name));
