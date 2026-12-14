@@ -79,6 +79,21 @@ impl Typer<'_> {
                 if table.is_some() && name == "*" {
                     return self.whole_row(r, depth, relation);
                 }
+                // System attributes participate in lookup, never in SELECT *.
+                if name == "tableoid" && matches!(r.relkind, Some('r' | 'm' | 'p' | 'S' | 'f')) {
+                    if found.is_some() {
+                        return Err(reject("42702", format!("ambiguous column name: {name}")));
+                    }
+                    found = Some(self.node(
+                        Kind::Column {
+                            depth,
+                            relation,
+                            column: usize::MAX - 1,
+                        },
+                        26,
+                        vec![],
+                    )?);
+                }
                 for (column, c) in r.columns.iter().enumerate().filter(|(_, c)| c.name == name) {
                     if found.is_some() {
                         return Err(reject("42702", format!("ambiguous column name: {name}")));
