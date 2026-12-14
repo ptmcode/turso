@@ -715,7 +715,7 @@ fn translate_statement<'a>(
         Ok(types) => types.lowering(&pg_conn.conn, translator)?,
         Err(_) => translator,
     };
-    let translated = translator
+    let mut translated = translator
         .translate_with_prereqs(&parse_result)
         .map_err(|e| translation_error(&pg_conn.conn, e))?;
     sql_functions::check_catalog_qualified_calls(
@@ -773,6 +773,7 @@ fn translate_statement<'a>(
         _ => {}
     }
     let mut types = types?;
+    types.apply_columns(&pg_conn.conn, &mut translated.cmd)?;
     if matches!(translated.cmd, ast::Cmd::ExplainQueryPlan { .. }) {
         // EXPLAIN returns the plan columns from core, independent of the query targets.
         types.results = [23, 23, 23, 25]

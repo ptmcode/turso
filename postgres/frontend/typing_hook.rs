@@ -289,6 +289,23 @@ impl StatementTypes {
         }))
     }
 
+    pub fn apply_columns(&mut self, conn: &Connection, cmd: &mut ast::Cmd) -> Result<()> {
+        if let ast::Cmd::Stmt(ast::Stmt::CreateTable {
+            body: ast::CreateTableBody::AsSelect { column_types, .. },
+            ..
+        }) = cmd
+        {
+            *column_types = Some(
+                self.results
+                    .iter()
+                    .map(|ty| Self::type_name(conn, ty.id.0))
+                    .collect::<Result<_>>()?,
+            );
+            self.results.clear();
+        }
+        Ok(())
+    }
+
     fn parameter_names(&self, conn: &Connection) -> Result<Vec<ast::Type>> {
         self.parameters
             .iter()

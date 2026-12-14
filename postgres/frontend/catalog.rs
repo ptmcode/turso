@@ -116,14 +116,18 @@ impl PostgresDialect {
         };
         let translator =
             turso_pg_parser::translator::PostgreSQLTranslator::new().with_source_text(sql);
+        let mut types = crate::typing_hook::StatementTypes::default();
         let translator = if let Some(conn) = conn {
-            let mut types = crate::typing_hook::statement_types(conn, &parse_result, &[])?;
+            types = crate::typing_hook::statement_types(conn, &parse_result, &[])?;
             types.lowering(conn, translator)?
         } else {
             translator
         };
         match translator.translate_with_prereqs(&parse_result) {
-            Ok(translated) => {
+            Ok(mut translated) => {
+                if let Some(conn) = conn {
+                    types.apply_columns(conn, &mut translated.cmd)?;
+                }
                 Ok((Some(translated.cmd), consumed))
             }
             Err(e) if conn.is_some() && turso_pg_parser::is_query(&parse_result) => {

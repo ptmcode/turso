@@ -1289,6 +1289,7 @@ struct CtasInfo {
 /// Returns the plan (for reuse in emission) along with the complete schema SQL and column definitions.
 fn derive_ctas_schema(
     select: ast::Select,
+    column_types: Option<Vec<ast::Type>>,
     table_name_in_sql: &str,
     resolver: &Resolver,
     program: &mut ProgramBuilder,
@@ -1336,9 +1337,20 @@ fn derive_ctas_schema(
 
     let mut sql_parts = Vec::with_capacity(result_columns.len());
     let mut col_defs = Vec::with_capacity(result_columns.len());
+    if column_types
+        .as_ref()
+        .is_some_and(|types| types.len() != result_columns.len())
+    {
+        bail_parse_error!("CREATE TABLE AS result width changed during planning");
+    }
     let mut declared = Vec::with_capacity(result_columns.len());
 
     for (column_index, (col, name)) in result_columns.iter().zip(&names).enumerate() {
+        if let Some(types) = &column_types {
+            let ty = &types[column_index];
+            declared.push((name, ty.name.clone(), ty.array_dimensions));
+            continue;
+        }
         // Names come from the leftmost arm, but compound affinity can weaken its type.
         let ty = compound_arms
             .as_ref()
@@ -1620,9 +1632,13 @@ pub fn translate_create_table(
     // For CTAS, extract the SELECT, determine column info, and convert to a
     // regular ColumnsAndConstraints body + separate SELECT for data insertion.
     let (body, ctas_info) = match body {
-        ast::CreateTableBody::AsSelect { select, .. } => {
+        ast::CreateTableBody::AsSelect {
+            select,
+            column_types,
+        } => {
             let (info, col_defs) = derive_ctas_schema(
                 select,
+                column_types,
                 &resolver
                     .name_in_sql(
                         resolver.resolve_namespace_for_create(&tbl_name)?,
