@@ -187,9 +187,46 @@ fn lower(
                 return Ok(*operand.clone());
             }
         }
+        (
+            Kind::Array,
+            Expr::FunctionCall {
+                args, schema_expr, ..
+            },
+        ) => {
+            if matches!(binding.result.id.0, 22 | 30) {
+                return Err(ParseError::not_supported(
+                    "a cast of an ARRAY constructor to a vector",
+                ));
+            }
+            if binding.inputs.iter().any(|t| t.id.0 == 1700) {
+                return Err(ParseError::not_supported("function array(numeric)"));
+            }
+            coerce_arguments(conn, args, binding)?;
+            schema_expr.result = Some(binding.result);
+            schema_expr.lowered = true;
+        }
         _ => {}
     }
     Ok(expr)
+}
+
+fn coerce_arguments(
+    conn: &Connection,
+    args: &mut [Box<ast::Expr>],
+    binding: &Binding,
+) -> std::result::Result<(), ParseError> {
+    for ((arg, ty), cast) in args.iter_mut().zip(&binding.inputs).zip(&binding.casts) {
+        if *cast || matches!(&**arg, ast::Expr::Literal(ast::Literal::String(_))) {
+            let target = StatementTypes::type_name(conn, ty.id.0)
+                .map_err(|_| ParseError::not_supported(format!("argument of type {}", ty.id.0)))?;
+            let value = std::mem::replace(arg.as_mut(), ast::Expr::Literal(ast::Literal::Null));
+            **arg = ast::Expr::Cast {
+                expr: Box::new(value),
+                type_name: Some(target),
+            };
+        }
+    }
+    Ok(())
 }
 
 impl StatementTypes {
