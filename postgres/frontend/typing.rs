@@ -186,13 +186,30 @@ fn literal_type(literal: &ast::Literal, typer: &ExprTyper) -> ExprType {
     }
 }
 
-/// The engine's type for pg_type oid `ty`, looked up by its typname.
-// FIXME(pg-catalog): exists only because the hand-written type_of still runs on
-// typed nodes and the schema registers types by name. Remove it with type_of
-// once the typer types every node.
+/// Map an analyzed OID to the storage type registered in this schema.
+/// A dialect can describe a result even if the engine has no named type for it.
 fn registered_type_of(ty: ast::TypeId, typer: &ExprTyper) -> ExprType {
-    let row = turso_pg_catalog::PgType::by_oid(ty.0).expect("the typer gives only pg_type oids");
-    registered(typer, row.typname)
+    use turso_pg_typing::resolve::Catalog;
+    let oid = i64::from(ty.0);
+    // Vectors have an array subscript handler but their own output function.
+    if let Some(scalar) =
+        turso_pg_catalog::PgType::by_oid(ty.0).and_then(|row| typer.registered_type(row.typname))
+    {
+        return scalar;
+    }
+    if let Some((td, array)) = crate::catalog::custom_type(typer.schema(), oid) {
+        if let Some(value) = typer.registered_type(td.stored_name()) {
+            return ExprType::array(value, u32::from(array));
+        }
+    }
+    if let Some(element) = turso_pg_typing::Builtins
+        .pg_type(oid)
+        .and_then(|row| crate::pg_type::built_in_type(row.array_element))
+        .and_then(|element| typer.registered_type(element.name))
+    {
+        return ExprType::array(element, 1);
+    }
+    ExprType::NotKnownYet
 }
 
 fn registered(typer: &ExprTyper, name: &str) -> ExprType {
