@@ -4798,7 +4798,11 @@ impl PostgreSQLTranslator {
     /// constant: only the type knows if it accepts the text.
     pub fn is_constant_that_cannot_fail(expr: &ast::Expr) -> bool {
         let is_number = |expr: &ast::Expr| match expr {
-            ast::Expr::Literal(ast::Literal::Numeric(_)) => true,
+            ast::Expr::Literal(ast::Literal::Numeric(_))
+            | ast::Expr::TypedConst {
+                value: ast::Literal::Numeric(_),
+                ..
+            } => true,
             ast::Expr::Cast {
                 expr,
                 type_name: Some(type_name),
@@ -4823,7 +4827,9 @@ impl PostgreSQLTranslator {
                 && type_name.size.is_none()
                 && type_name.array_dimensions == 0 =>
             {
-                matches!(&**expr, ast::Expr::Literal(ast::Literal::Numeric(value))
+                matches!(&**expr,
+                    ast::Expr::Literal(ast::Literal::Numeric(value))
+                    | ast::Expr::TypedConst { value: ast::Literal::Numeric(value), .. }
                     if value == "0" || value == "1")
             }
             _ => is_number(expr),
@@ -6438,8 +6444,10 @@ impl PostgreSQLTranslator {
         match &value {
             ast::Expr::Literal(ast::Literal::Null) => return Ok(None),
             ast::Expr::Literal(ast::Literal::Numeric(n))
-                if n.parse::<i64>().is_ok_and(|n| n >= 0) =>
-            {
+            | ast::Expr::TypedConst {
+                value: ast::Literal::Numeric(n),
+                ..
+            } if n.parse::<i64>().is_ok_and(|n| n >= 0) => {
                 return Ok(Some(Box::new(value)));
             }
             _ => {}
