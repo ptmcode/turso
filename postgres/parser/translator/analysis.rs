@@ -392,8 +392,36 @@ impl PostgreSQLTranslator {
                     Ok((col.colname.clone(), written_type(ty)?))
                 })
                 .collect::<Result<Vec<_>, ParseError>>()?;
-            args.push(Box::new(self.translate_expr(call)?));
-            definitions.push(fields);
+            // parse_clause.c transformRangeFunction expands unqualified
+            // multi-argument unnest into one call per input array.
+            if f.args.len() > 1
+                && !f.func_variadic
+                && !f.agg_distinct
+                && f.agg_order.is_empty()
+                && f.agg_filter.is_none()
+                && f.over.is_none()
+                && extract_key_columns(&f.funcname)? == ["unnest"]
+            {
+                if !fields.is_empty() {
+                    return Err(ParseError::not_supported(
+                        "column definition list for multiple unnest arguments",
+                    ));
+                }
+                for input in &f.args {
+                    args.push(Box::new(self.syntax_expr(
+                        Syntax::Function {
+                            location: -1,
+                            name: vec!["pg_catalog".into(), "unnest".into()],
+                            variadic: false,
+                        },
+                        vec![self.translate_expr(input)?],
+                    )));
+                    definitions.push(Vec::new());
+                }
+            } else {
+                args.push(Box::new(self.translate_expr(call)?));
+                definitions.push(fields);
+            }
         }
         let syntax = Syntax::TableFunction {
             name: name.expect("nonempty FROM functions"),
