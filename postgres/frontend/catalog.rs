@@ -2416,7 +2416,7 @@ fn attribute_type_oid(
         return element;
     }
     if is_enum {
-        return enum_array_type_oid(element);
+        return user_array_type_oid(element);
     }
     built_in_type(element)
         .map(|ty| ty.array_oid)
@@ -3305,7 +3305,7 @@ pub(crate) fn custom_type(schema: &Schema, oid: i64) -> Option<(&TypeDef, bool)>
         let element = user_type_oid(ty.stored_name());
         if oid == element {
             Some((ty.as_ref(), false))
-        } else if oid == enum_array_type_oid(element) && ty.enum_values().is_some() {
+        } else if oid == user_array_type_oid(element) && ty.enum_values().is_some() {
             Some((ty.as_ref(), true))
         } else {
             None
@@ -3412,7 +3412,7 @@ impl SnapshotRows for PgTypeTable {
                 Value::from_i64(0),     // typrelid
                 Value::Null,            // typsubscript
                 Value::from_i64(0),     // typelem
-                Value::from_i64(if is_enum { enum_array_type_oid(oid) } else { 0 }), // typarray
+                Value::from_i64(if is_enum { user_array_type_oid(oid) } else { 0 }), // typarray
                 enum_proc(3506),        // typinput (enum_in)
                 enum_proc(3507),        // typoutput (enum_out)
                 enum_proc(3532),        // typreceive (enum_recv)
@@ -3455,7 +3455,7 @@ fn type_namespace_oid(type_def: &TypeDef) -> i64 {
 /// with them replaces these names.
 fn enum_array_type_row(enum_name: &str, enum_oid: i64, namespace_oid: i64) -> Vec<Value> {
     vec![
-        Value::from_i64(enum_array_type_oid(enum_oid)), // oid
+        Value::from_i64(user_array_type_oid(enum_oid)), // oid
         Value::Text(format!("_{enum_name}").into()),    // typname
         Value::from_i64(namespace_oid),                 // typnamespace
         Value::from_i64(10),                            // typowner
@@ -3499,10 +3499,10 @@ pub(crate) fn user_type_oid(name: &str) -> i64 {
             % 10000) as i64
 }
 
-/// The oid of the array type of the enum type whose oid is `element_oid`.
+/// The oid of the array of the session type whose oid is `element_oid`.
 /// The oids of the types of the schema are in 50000..60000, and these are in
 /// 60000..70000.
-pub(crate) fn enum_array_type_oid(element_oid: i64) -> i64 {
+pub(crate) fn user_array_type_oid(element_oid: i64) -> i64 {
     element_oid + 10000
 }
 
@@ -6625,12 +6625,12 @@ mod tests {
         let schema = conn.inner().current_schema();
         let oid = ids(&schema)[0];
         assert!(custom_type(&schema, oid).is_some());
-        assert!(custom_type(&schema, enum_array_type_oid(oid)).is_some());
+        assert!(custom_type(&schema, user_array_type_oid(oid)).is_some());
         conn.execute("CREATE TYPE akms AS ENUM ()").unwrap();
         let schema = conn.inner().current_schema();
         assert_eq!(ids(&schema), [oid, oid]);
         assert!(custom_type(&schema, oid).is_none());
-        assert!(custom_type(&schema, enum_array_type_oid(oid)).is_none());
+        assert!(custom_type(&schema, user_array_type_oid(oid)).is_none());
     }
 
     #[test]
