@@ -235,6 +235,47 @@ fn lower(
         (Kind::Function { .. }, Expr::FunctionCallStar { schema_expr, .. }) => {
             schema_expr.result = Some(binding.result);
         }
+        (Kind::Operator { oid, function }, Expr::Binary(..) | Expr::Unary(..)) => {
+            let id = ast::FunctionId(*function);
+            if conn
+                .syms
+                .read()
+                .resolve_function_id(id, binding.inputs.len())
+                .is_some()
+                && binding.inputs.len()
+                    == if matches!(expr, Expr::Unary(..)) {
+                        1
+                    } else {
+                        2
+                    }
+            {
+                let args = match expr {
+                    Expr::Binary(l, _, r) => vec![l, r],
+                    Expr::Unary(_, e) => vec![e],
+                    _ => unreachable!(),
+                };
+                let args = args
+                    .into_iter()
+                    .zip(&binding.inputs)
+                    .map(|(arg, ty)| match *arg {
+                        Expr::Literal(value @ ast::Literal::String(_)) => Box::new(Expr::Cast {
+                            expr: Box::new(Expr::Literal(value)),
+                            type_name: crate::function_resolution::cast_type(i64::from(ty.id.0)),
+                        }),
+                        Expr::Literal(value @ ast::Literal::Numeric(_)) => {
+                            Box::new(Expr::TypedConst { value, ty: *ty })
+                        }
+                        _ => arg,
+                    })
+                    .collect();
+                return Ok(Expr::TypedCall {
+                    function: id,
+                    args,
+                    result: binding.result.id,
+                    comparison: Builtins.comparison(*oid),
+                });
+            }
+        }
         _ => {}
     }
     Ok(expr)
