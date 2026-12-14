@@ -775,6 +775,9 @@ pub(crate) fn expr_dialect_type(
 ) -> Option<ast::DialectType> {
     match expr {
         Expr::TypedConst { value: _value, ty } => Some(*ty),
+        Expr::FunctionCall { schema_expr, .. } | Expr::FunctionCallStar { schema_expr, .. } => {
+            schema_expr.result
+        }
         Expr::TypedCall {
             function: _function,
             args: _args,

@@ -49,6 +49,11 @@ pub fn type_expr(
     catalog: &dyn Catalog,
     context: &dyn TypingContext,
 ) -> Result<(ast::Expr, DialectType), Error> {
+    // Execution translation can already have lowered a resolved function.
+    // Its inputs can contain engine names that have no pg_proc entry.
+    if let ast::Expr::TypedCall { result, .. } = expr {
+        return Ok((expr.clone(), type_of_oid(result.0)));
+    }
     let engine = Lowering { catalog, context };
     engine.check_shape(expr, false)?;
     let typed = analyze_expr(
@@ -295,6 +300,20 @@ fn call(
                 | ast::Expr::TypedCall { .. }
                 | ast::Expr::Column { .. }
                 | ast::Expr::Register { .. }
+                | ast::Expr::FunctionCall {
+                    schema_expr: ast::CallBinding {
+                        result: Some(_),
+                        ..
+                    },
+                    ..
+                }
+                | ast::Expr::FunctionCallStar {
+                    schema_expr: ast::CallBinding {
+                        result: Some(_),
+                        ..
+                    },
+                    ..
+                }
         )),
         "an operator or cast has an untyped argument"
     );
