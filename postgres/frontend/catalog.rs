@@ -1469,6 +1469,16 @@ builtin_catalogs! {
     (1247, "pg_type", PgTypeTable, Table, false),
 }
 
+/// The row of a sequence when read as a table.
+pub(crate) fn sequence_table() -> BTreeTable {
+    PostgresDialect::default()
+        .parse_table_sql(
+            "CREATE TABLE sequence_columns (last_value BIGINT, log_cnt BIGINT, is_called BOOLEAN)",
+            0,
+        )
+        .expect("sequence definition is valid")
+}
+
 /// The exposed columns, excluding hidden implementation and system columns.
 pub(crate) fn builtin_catalog_columns(
     schema: &Schema,
@@ -2322,7 +2332,7 @@ impl SnapshotRows for PgAttributeTable {
                 rows.push(simple_attribute_row(&schema, index.oid, position, &column));
             }
         }
-        let sequence = PostgresDialect::default().parse_table_sql("CREATE TABLE sequence_columns (last_value BIGINT, log_cnt BIGINT, is_called BOOLEAN)", 0).expect("sequence definition is valid");
+        let sequence = sequence_table();
         for (oid, _, _) in sequence_catalog_entries(&schema) {
             for (position, column) in sequence.columns().iter().enumerate() {
                 rows.push(simple_attribute_row(&schema, oid, position, column));
