@@ -63,6 +63,19 @@ pub(crate) fn type_expr(
     Ok(())
 }
 
+/// Index keys enter through the stored schema, outside the statement translator.
+pub(crate) fn bind_index_expr(
+    expr: &mut ast::Expr,
+    context: &dyn ast::TypingContext,
+) -> Result<()> {
+    match turso_pg_typing::type_expr(expr, &RegisteredNames, context) {
+        Ok((value, _)) => *expr = value,
+        Err(Error::Rejected(error)) => return Err(resolve_error(&error)),
+        Err(Error::Unsupported(_)) => {}
+    }
+    Ok(())
+}
+
 /// The type that a column declared as `name` has: the built-in type that
 /// tursopg registers under that name.
 pub(crate) fn declared_type(name: &str) -> Option<ast::DialectType> {

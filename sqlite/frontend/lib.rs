@@ -504,6 +504,14 @@ impl DialectTyping for SqliteDialect {
         Ok(())
     }
 
+    fn bind_index_expr(
+        &self,
+        _expr: &mut ast::Expr,
+        _context: &dyn ast::TypingContext,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn function(&self, _function: ast::FunctionId) -> turso_core::dialect::FunctionInfo {
         unreachable!("SqliteDialect writes no typed calls")
     }

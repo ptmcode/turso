@@ -17,6 +17,11 @@ pub trait DialectTyping {
     /// them.
     fn type_expr(&self, expr: &mut ast::Expr, context: &dyn ast::TypingContext) -> Result<()>;
 
+    /// Analyze an index expression when binding the schema. Stored SQL
+    /// has no statement annotations to carry into the index key.
+    fn bind_index_expr(&self, expr: &mut ast::Expr, context: &dyn ast::TypingContext)
+        -> Result<()>;
+
     /// What the engine knows of `function` (its pg_proc row in PostgreSQL).
     /// The engine calls it only with functions of typed calls that this
     /// dialect wrote.

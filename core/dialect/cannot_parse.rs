@@ -493,6 +493,14 @@ impl DialectTyping for DialectThatCannotParse {
         Ok(())
     }
 
+    fn bind_index_expr(
+        &self,
+        _expr: &mut crate::ast::Expr,
+        _context: &dyn crate::ast::TypingContext,
+    ) -> crate::Result<()> {
+        Ok(())
+    }
+
     fn function(&self, _function: crate::ast::FunctionId) -> crate::dialect::FunctionInfo {
         unreachable!("DialectThatCannotParse writes no typed calls")
     }

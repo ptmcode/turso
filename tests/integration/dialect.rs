@@ -401,6 +401,14 @@ impl DialectTyping for TestDialect {
         Ok(())
     }
 
+    fn bind_index_expr(
+        &self,
+        _expr: &mut turso_core::ast::Expr,
+        _context: &dyn turso_core::ast::TypingContext,
+    ) -> turso_core::Result<()> {
+        Ok(())
+    }
+
     fn function(&self, function: turso_core::ast::FunctionId) -> FunctionInfo {
         assert_eq!(function, TestDialect::MAX);
         FunctionInfo {
