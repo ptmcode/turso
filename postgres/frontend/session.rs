@@ -772,8 +772,18 @@ fn translate_statement<'a>(
         }
         _ => {}
     }
+    let mut types = types?;
+    if matches!(translated.cmd, ast::Cmd::ExplainQueryPlan { .. }) {
+        // EXPLAIN returns the plan columns from core, independent of the query targets.
+        types.results = [23, 23, 23, 25]
+            .map(|oid| ast::DialectType {
+                id: ast::TypeId(oid),
+                modifier: ast::TypeMod::NONE,
+            })
+            .to_vec();
+    }
     Ok(Translation::Translated(Box::new(TranslatedStatement {
-        types: types?,
+        types,
         translated,
         sql,
         result_kind,
