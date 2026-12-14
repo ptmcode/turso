@@ -451,3 +451,102 @@ test fk-enum-parent-delete-blocked {
 expect error {
     update or delete on table "p" violates foreign key constraint "c_pid_fkey" on table "c"
 }
+
+# PostgreSQL casts a char(n) child key to name with name(bpchar) and
+# compares it with the name parent key. tursopg finds no conversion for
+# this pair and compares the stored values, so it refuses the child row.
+@compat-gap "syntax:foreign-key"
+test fk-cross-type-char-to-name-accepts-matching-row {
+    CREATE TABLE p (k name PRIMARY KEY);
+    CREATE TABLE c (k char(5) REFERENCES p (k));
+    INSERT INTO p VALUES ('ab');
+    INSERT INTO c VALUES ('ab');
+    SELECT '[' || k || ']' FROM c;
+}
+expect {
+    [ab]
+}
+@sqlstate 23503
+expect @tursopg error {
+    insert or update on table "c" violates foreign key constraint "c_k_fkey"
+}
+
+test fk-cross-type-char-to-name-rejects-orphan {
+    CREATE TABLE p (k name PRIMARY KEY);
+    CREATE TABLE c (k char(5) REFERENCES p (k));
+    INSERT INTO p VALUES ('ab');
+    INSERT INTO c VALUES ('zz');
+}
+@sqlstate 23503
+expect error {
+    insert or update on table "c" violates foreign key constraint "c_k_fkey"
+}
+
+# A key that references its own table, with a numeric type of another
+# precision and scale than the parent key. The differential fuzzer's
+# KnownGap TursopgSelfReferenceFailsAcrossNumericTypes records a failure
+# here, which this test shows is fixed.
+test fk-self-reference-across-numeric-typmods-accepts-own-row {
+    CREATE TABLE s (id numeric PRIMARY KEY, x numeric(18,4) REFERENCES s (id));
+    INSERT INTO s VALUES (10, 10);
+    SELECT id, x FROM s;
+}
+expect {
+    10|10.0000
+}
+
+# PostgreSQL checks an ON DELETE RESTRICT key after the statement deletes
+# all of its rows, so a DELETE of a parent row and of the row of the same
+# table that references it succeeds. The differential fuzzer's KnownGap
+# TursopgChecksRestrictFirst avoids this: it declares no RESTRICT key that
+# references its own table.
+@compat-gap "syntax:foreign-key"
+test fk-self-reference-on-delete-restrict-allows-delete-of-parent-and-child {
+    CREATE TABLE t (id bigint PRIMARY KEY, b bigint REFERENCES t (id) ON DELETE RESTRICT);
+    INSERT INTO t VALUES (7, NULL), (8, 7);
+    DELETE FROM t WHERE id IN (7, 8);
+    SELECT count(*) FROM t;
+}
+expect {
+    0
+}
+@sqlstate 23001
+expect @tursopg error {
+    update or delete on table "t" violates RESTRICT setting of foreign key constraint "t_b_fkey" on table "t"
+}
+
+test fk-self-reference-on-delete-restrict-blocks-delete-of-referenced-row {
+    CREATE TABLE t (id bigint PRIMARY KEY, b bigint REFERENCES t (id) ON DELETE RESTRICT);
+    INSERT INTO t VALUES (7, NULL), (8, 7);
+    DELETE FROM t WHERE id = 7;
+}
+@sqlstate 23001
+expect error {}
+
+# When one row breaks a unique constraint and a foreign key, PostgreSQL
+# reports the unique constraint, because it inserts the index entries
+# before the foreign key triggers run. The differential fuzzer's KnownGap
+# TursopgChecksForeignKeysBeforeUnique records the opposite order.
+test fk-update-reports-unique-violation-before-foreign-key {
+    CREATE TABLE p (id int PRIMARY KEY);
+    CREATE TABLE c (id int PRIMARY KEY, pid int REFERENCES p (id));
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1, 1), (2, 1);
+    UPDATE c SET id = 1, pid = 99 WHERE id = 2;
+}
+@sqlstate 23505
+expect error {
+    duplicate key value violates unique constraint "c_pkey"
+}
+
+test fk-upsert-reports-unique-violation-before-foreign-key {
+    CREATE TABLE p (id int PRIMARY KEY);
+    CREATE TABLE c (id int PRIMARY KEY, u int UNIQUE, pid int REFERENCES p (id));
+    INSERT INTO p VALUES (1);
+    INSERT INTO c VALUES (1, 1, 1), (2, 2, 1);
+    INSERT INTO c VALUES (1, 0, 1) ON CONFLICT (id) DO UPDATE SET u = 2, pid = 99;
+}
+@sqlstate 23505
+expect error {
+    duplicate key value violates unique constraint "c_u_key"
+}
