@@ -3,14 +3,16 @@
 use crate::catalog::{user_array_type_oid, user_type_oid};
 use std::sync::Arc;
 use turso_core::{ast, walk_expr_mut, Connection, Result, WalkControl};
+use turso_pg_parser::ParseError;
 use turso_pg_typing::catalog::{Column, Relation};
 use turso_pg_typing::resolve::Catalog as ResolverCatalog;
 use turso_pg_typing::resolve::{catalog::Subscript, ProcRow, TypeKind, TypeRow};
-use turso_pg_typing::{Builtins, Catalog, Error};
+use turso_pg_typing::{Binding, Builtins, Catalog, Error};
 
 use crate::catalog::TypingMode;
 use crate::function_resolution::resolve_error;
 use crate::resolve::PgCatalog;
+use turso_pg_parser::translator::PostgreSQLTranslator;
 
 /// Types `expr` with the PostgreSQL 18 typer. If the typer can't type all of
 /// `expr`, strict `typing` refuses `expr`, and fallback `typing` types each
@@ -91,6 +93,7 @@ impl ResolverCatalog for RegisteredNames {}
 pub(crate) struct StatementTypes {
     pub parameters: Vec<u32>,
     pub results: Vec<ast::DialectType>,
+    bindings: Option<std::collections::BTreeMap<i32, Binding>>,
 }
 
 /// Resolve the original query before execution translation rewrites operators,
@@ -100,7 +103,6 @@ pub(crate) fn statement_types(
     parsed: &turso_pg_parser::ParseResult,
     parameters: &[u32],
 ) -> Result<StatementTypes> {
-    use turso_pg_parser::translator::PostgreSQLTranslator;
     if !turso_pg_parser::is_query(parsed) {
         return Ok(StatementTypes::default());
     }
@@ -127,12 +129,64 @@ pub(crate) fn statement_types(
     })?;
     Ok(StatementTypes {
         parameters: tree.parameters,
+        bindings: Some(tree.bindings),
         results: tree.query.targets.iter().map(|t| t.ty).collect(),
     })
 }
 
+/// Lower a selected operation. No catalog lookup here chooses an overload.
+fn lower(
+    conn: &Connection,
+    mut expr: ast::Expr,
+    binding: &Binding,
+) -> std::result::Result<ast::Expr, ParseError> {
+    use ast::Expr;
+    use turso_pg_typing::Kind;
+    match (&binding.kind, &mut expr) {
+        (Kind::Constant(_), Expr::Literal(ast::Literal::String(_)))
+            if binding.result.id.0 == 25 =>
+        {
+            return Ok(Expr::Cast {
+                expr: Box::new(expr),
+                type_name: crate::function_resolution::cast_type(25),
+            });
+        }
+        (Kind::Constant(_), Expr::Literal(value @ ast::Literal::Numeric(_))) => {
+            return Ok(Expr::TypedConst {
+                value: value.clone(),
+                ty: binding.result,
+            });
+        }
+        _ => {}
+    }
+    Ok(expr)
+}
+
 impl StatementTypes {
-    pub fn parameter_names(&self, conn: &Connection) -> Result<Vec<ast::Type>> {
+    pub fn lowering(
+        &mut self,
+        conn: &Arc<Connection>,
+        translator: PostgreSQLTranslator,
+    ) -> Result<PostgreSQLTranslator> {
+        let translator = translator.with_parameter_types(self.parameter_names(conn)?);
+        let Some(bindings) = self.bindings.take() else {
+            return Ok(translator);
+        };
+        let conn = Arc::clone(conn);
+        Ok(translator.with_lowering(move |location, expr| {
+            match bindings.get(&location) {
+                Some(binding) => lower(&conn, expr, binding),
+                // A bare integer in ORDER BY or GROUP BY can be a target
+                // position. It has no value of its own to lower.
+                None if matches!(expr, ast::Expr::Literal(ast::Literal::Numeric(_))) => Ok(expr),
+                None => Err(ParseError::not_supported(format!(
+                    "missing analyzed expression at byte {location}"
+                ))),
+            }
+        }))
+    }
+
+    fn parameter_names(&self, conn: &Connection) -> Result<Vec<ast::Type>> {
         self.parameters
             .iter()
             .copied()

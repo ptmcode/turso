@@ -687,7 +687,7 @@ fn translate_statement<'a>(
             ));
         }
     }
-    let types = crate::typing_hook::statement_types(&pg_conn.conn, &parse_result, parameters);
+    let mut types = crate::typing_hook::statement_types(&pg_conn.conn, &parse_result, parameters);
     let conn_for_names = Arc::clone(&pg_conn.conn);
     let conn_for_functions = Arc::clone(&pg_conn.conn);
     let conn_for_types = Arc::clone(&pg_conn.conn);
@@ -711,8 +711,8 @@ fn translate_statement<'a>(
             constraint_name_use(&conn_for_constraints, &constraint_rows, schema, table, name)
         })
         .with_repeated_unique_column_check();
-    let translator = match &types {
-        Ok(types) => translator.with_parameter_types(types.parameter_names(&pg_conn.conn)?),
+    let translator = match &mut types {
+        Ok(types) => types.lowering(&pg_conn.conn, translator)?,
         Err(_) => translator,
     };
     let translated = translator
