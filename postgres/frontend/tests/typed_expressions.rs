@@ -237,11 +237,9 @@ fn typed_strict_call_turns_an_outer_join_into_an_inner_join() {
     );
 }
 
-/// Strict typing refuses a statement with a part that the typer can't type,
-/// and says which part. Fallback typing runs the same statement with the
-/// hand-written rules.
+/// Strict mode requires a native implementation after successful analysis.
 #[test]
-fn strict_typing_refuses_a_part_that_the_typer_cant_type() {
+fn strict_typing_requires_native_execution() {
     let strict = connect_with(TypingMode::Strict);
     let fallback = connect();
     for conn in [&strict, &fallback] {
@@ -249,9 +247,9 @@ fn strict_typing_refuses_a_part_that_the_typer_cant_type() {
     }
     assert_typed(&strict, "SELECT n::int4 * 2 FROM t");
     for (sql, part) in [
-        // The typer has no rule for ||.
+        // Concatenation runs as a storage operation.
         ("SELECT n || 'a' FROM t", "(Node(\"Concat\"))"),
-        // A column with a type modifier has no type.
+        // The assignment uses the column modifier at execution.
         ("INSERT INTO u VALUES (1)", "(Assignment)"),
     ] {
         let error = strict.execute(sql).expect_err(sql);

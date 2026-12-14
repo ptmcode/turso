@@ -625,14 +625,25 @@ fn bind_names(
     if let Some(error) = binding.error.take() {
         return Err(error);
     }
-    type_bound_expr(top_level_expr, binding.tables.as_deref(), resolver)?;
     if binding.has_call_of_sql_function {
         choose_sql_functions(&mut binding, top_level_expr, scope, resolver)?;
         crate::translate::catalog::check_inlined_depth(top_level_expr)?;
         if let Some(error) = binding.error.take() {
             return Err(error);
         }
-        type_bound_expr(top_level_expr, binding.tables.as_deref(), resolver)?;
+    }
+    type_bound_expr(top_level_expr, binding.tables.as_deref(), resolver)?;
+    if matches!(
+        scope.self_reference,
+        Some(SelfReference::IndexExpression | SelfReference::PartialIndexWhere)
+    ) {
+        resolver.catalog.dialect.typing().bind_index_expr(
+            top_level_expr,
+            &BoundNames {
+                tables: binding.tables.as_deref(),
+                resolver,
+            },
+        )?;
     }
     read_literal_operands(top_level_expr, binding.tables.as_deref(), resolver)?;
     check_custom_types(top_level_expr, binding.tables.as_deref(), resolver)
@@ -647,9 +658,7 @@ fn type_bound_expr(
     resolver.catalog.dialect.typing().type_expr(expr, &context)
 }
 
-/// [choose_sql_functions] for `expr`, a bound expression that the dialect has
-/// not typed yet. Does nothing when the binding met no call of an SQL
-/// function.
+/// Inline calls before the query stores a window or aggregate expression.
 fn inline_bound_calls(
     binding: &mut NameBinding<'_, '_, '_>,
     expr: &mut Expr,
@@ -659,7 +668,6 @@ fn inline_bound_calls(
     if !binding.has_call_of_sql_function {
         return Ok(());
     }
-    type_bound_expr(expr, binding.tables.as_deref(), resolver)?;
     choose_sql_functions(binding, expr, scope, resolver)?;
     // The query keeps `expr` apart from the expression that holds it, so
     // bind_names does not check its depth.
@@ -667,9 +675,7 @@ fn inline_bound_calls(
 }
 
 /// Puts the body of an SQL function in place of each call of one in `expr`.
-/// The dialect chooses the function from the types of the arguments. A call
-/// inside an argument is done before the call that takes the argument, so
-/// each call has arguments with types.
+/// Inline the arguments first so each substitution uses their bound expressions.
 ///
 /// Returns the number of expressions that the bodies added to `expr`. The
 /// bodies that take the place of the calls in the arguments of a call count
@@ -853,7 +859,7 @@ struct NameBinding<'t, 'p, 'c> {
     /// Whether a call of an SQL function in the expression was inlined.
     inlined_call: bool,
     /// Whether the expression has a call of an SQL function, which stays a
-    /// call until its arguments have types.
+    /// call until its arguments are bound.
     has_call_of_sql_function: bool,
     /// Whether the binding binds the body of an SQL function, before the
     /// arguments of the call take the place of its parameters.
@@ -864,8 +870,7 @@ struct NameBinding<'t, 'p, 'c> {
 enum SqlFunctionCall {
     /// It is not a call of an SQL function, or it is one that stays a call.
     No,
-    /// The types of the arguments choose the function, so the call stays
-    /// until the arguments are bound.
+    /// Bind the arguments before substituting them into the function body.
     ChosenLater,
 }
 
@@ -895,8 +900,7 @@ fn bind_expr(
             SqlFunctionCall::ChosenLater => {
                 binding.has_call_of_sql_function = true;
                 // The walk binds the arguments. choose_sql_functions puts the
-                // body of the function in place of the call once they have
-                // their types.
+                // body in place of the call after binding.
                 return Ok(WalkControl::Continue);
             }
             SqlFunctionCall::No => {}
@@ -976,9 +980,7 @@ fn inline_call(
     }
     let clauses = AggregateClauses::new(distinctness, order_by, within_group, filter_over);
     if clauses.within_group == 0 {
-        // PostgreSQL chooses the function of a call from the types of its
-        // arguments (ParseFuncOrColumn), so the call stays until they are
-        // bound and typed.
+        // Bind column references in the arguments before substituting them.
         return Ok(
             match resolver.catalog.find_sql_function(
                 name.as_str(),

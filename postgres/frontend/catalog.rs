@@ -76,16 +76,13 @@ pub struct PostgresDialect {
     typing: TypingMode,
 }
 
-/// What the PostgreSQL frontend does with a part of a statement that its
-/// typer can't type from the PostgreSQL catalog.
+/// Whether the planner requires native implementations of typed operations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TypingMode {
-    /// The hand-written rules type the part.
+    /// Allow storage operations for expressions that have no native implementation.
     #[default]
     Fallback,
-    /// The statement fails with SQLSTATE 0A000 (feature_not_supported). A
-    /// test that compares the typer with PostgreSQL uses this mode, so that
-    /// only the typer gives types.
+    /// Require a native implementation or return SQLSTATE 0A000.
     Strict,
 }
 
@@ -860,9 +857,18 @@ impl DialectTyping for PostgresDialect {
     fn type_expr(
         &self,
         expr: &mut turso_core::ast::Expr,
-        context: &dyn turso_core::ast::TypingContext,
+        _context: &dyn turso_core::ast::TypingContext,
     ) -> Result<()> {
-        crate::typing_hook::type_expr(expr, context, self.typing)
+        // Strict mode also requires an executable typed operation.
+        if self.typing == TypingMode::Strict {
+            if let ast::Expr::Binary(_, op, _) = expr {
+                return Err(crate::error::not_supported(format!(
+                    "an expression without a typed implementation (Node({:?}))",
+                    <&str>::from(&*op)
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn bind_index_expr(
