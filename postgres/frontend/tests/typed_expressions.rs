@@ -411,6 +411,21 @@ fn prepared_expression_types() {
 }
 
 #[test]
+fn create_table_as_preserves_analyzed_types_for_the_next_statement() {
+    let conn = connect();
+    conn.execute("CREATE TABLE projection AS SELECT 1 AS i, ARRAY[1,2] AS a, 'x' AS t")
+        .unwrap();
+    let mut stmt = conn
+        .prepare("SELECT pg_typeof(i), pg_typeof(a), pg_typeof(t), a[2] FROM projection")
+        .unwrap();
+    let rows = stmt.run_collect_rows().unwrap();
+    assert_eq!(
+        rows[0].iter().map(|v| v.as_int()).collect::<Vec<_>>(),
+        [Some(23), Some(1007), Some(25), Some(2)]
+    );
+}
+
+#[test]
 fn pg_typeof_reads_the_argument_type() {
     let conn = connect();
     conn.execute("INSERT INTO t VALUES (NULL)").unwrap();
