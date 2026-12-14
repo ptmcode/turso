@@ -405,7 +405,34 @@ impl Typer<'_> {
                 }
                 r
             }
-            ast::SelectTable::Sub(f, _) => return self.bind_from(f, clauses),
+            ast::SelectTable::Sub(f, None) => return self.bind_from(f, clauses),
+            ast::SelectTable::Sub(f, Some(alias)) => {
+                // The alias hides the input names. Keep the relation identity
+                // of a single table so its system columns remain visible.
+                let mut group = self.clone();
+                *group.scopes.last_mut().unwrap() = Scope::default();
+                group.bind_from(f, clauses)?;
+                let mut scope = group.scopes.pop().unwrap();
+                let mut relation = if scope.tables.len() == 1 {
+                    scope.tables.pop().unwrap()
+                } else {
+                    Relation {
+                        columns: scope
+                            .columns
+                            .into_iter()
+                            .map(|(name, e)| Column {
+                                name,
+                                ty: e.ty,
+                                collation: e.collation,
+                            })
+                            .collect(),
+                        ..Default::default()
+                    }
+                };
+                relation.name = alias.name().as_str().to_owned();
+                relation.namespace = 0;
+                relation
+            }
             _ => return Err(Unsupported::Node("FROM source").into()),
         };
         self.bind(rel)
