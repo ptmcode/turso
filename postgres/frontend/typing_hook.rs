@@ -92,7 +92,8 @@ pub(crate) fn statement_types(
     })?;
     Ok(StatementTypes {
         parameters: tree.parameters,
-        bindings: Some(tree.bindings),
+        // A constraint is stored as SQL. Preserve its spelling for schema replay.
+        bindings: (!matches!(source.stmt, ast::Stmt::AlterTable(_))).then_some(tree.bindings),
         results: tree.query.targets.iter().map(|t| t.ty).collect(),
     })
 }
