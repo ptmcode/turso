@@ -4073,6 +4073,15 @@ impl PostgreSQLTranslator {
                         for field in &col_ref.fields {
                             let Some(pg_query::protobuf::node::Node::String(s)) = &field.node
                             else {
+                                if self.analysis.is_some()
+                                    && parts.len() == 1
+                                    && matches!(field.node, Some(pg_query::NodeEnum::AStar(_)))
+                                {
+                                    return Ok(ast::Expr::Qualified(
+                                        exact_name(parts.remove(0)),
+                                        exact_name("*"),
+                                    ));
+                                }
                                 return Err(ParseError::not_supported(
                                     "table.* inside an expression",
                                 ));
