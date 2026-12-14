@@ -205,6 +205,36 @@ fn lower(
             schema_expr.result = Some(binding.result);
             schema_expr.lowered = true;
         }
+        (
+            Kind::Function { oid, .. },
+            Expr::FunctionCall {
+                name,
+                args,
+                schema_expr,
+                ..
+            },
+        ) => {
+            if let Some(row) = crate::procs::PROCS
+                .iter()
+                .find(|r| r.oid == i64::from(*oid) && r.name == name.as_str())
+            {
+                if crate::procs::is_resolved(row.name) {
+                    if crate::procs::UNIMPLEMENTED_SOURCES.contains(&row.source) {
+                        return Err(ParseError::not_supported(format!(
+                            "{}() with arguments of these types",
+                            row.name
+                        )));
+                    }
+                    coerce_arguments(conn, args, binding)?;
+                    *name = ast::Name::exact(row.source.to_owned());
+                    schema_expr.lowered = true;
+                }
+            }
+            schema_expr.result = Some(binding.result);
+        }
+        (Kind::Function { .. }, Expr::FunctionCallStar { schema_expr, .. }) => {
+            schema_expr.result = Some(binding.result);
+        }
         _ => {}
     }
     Ok(expr)
