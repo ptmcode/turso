@@ -11,6 +11,35 @@
 //! To add a function, add its rows of `pg_proc` to `PROCS`, implement the
 //! `prosrc` of each row, and add each to `RESOLVED_SOURCES`.
 
+/// Signatures of existing engine functions without a PostgreSQL catalog row.
+/// The identifiers are local to analysis and are never stored in pg_proc.
+pub(crate) const ENGINE_PROCS: &[(&str, turso_pg_typing::resolve::ProcRow<'static>)] = &[
+    (
+        "array_set_element",
+        turso_pg_typing::resolve::ProcRow {
+            oid: u32::MAX as i64,
+            namespace: PG_CATALOG as i64,
+            kind: 'f',
+            arg_types: &[2277, 23, 2283],
+            result: 2277,
+            variadic: 0,
+            default_count: 0,
+        },
+    ),
+    (
+        "median",
+        turso_pg_typing::resolve::ProcRow {
+            oid: u32::MAX as i64 - 1,
+            namespace: PG_CATALOG as i64,
+            kind: 'a',
+            arg_types: &[701],
+            result: 701,
+            variadic: 0,
+            default_count: 0,
+        },
+    ),
+];
+
 /// A row of `pg_proc`. A type is the `oid` of its `pg_type` row.
 pub(crate) struct Proc {
     pub oid: i64,

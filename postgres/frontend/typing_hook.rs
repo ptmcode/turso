@@ -165,6 +165,15 @@ impl Catalog for SessionCatalog<'_> {
 
     fn function(&self, oid: u32) -> Option<turso_pg_typing::FunctionRow> {
         Builtins.function(oid).or_else(|| {
+            if let Some((_, r)) = crate::procs::ENGINE_PROCS
+                .iter()
+                .find(|(_, r)| r.oid == i64::from(oid))
+            {
+                return Some(turso_pg_typing::FunctionRow {
+                    arg_count: r.arg_types.len(),
+                    result: r.result as u32,
+                });
+            }
             let (_, row) = self
                 .functions
                 .iter()
@@ -250,6 +259,12 @@ impl ResolverCatalog for SessionCatalog<'_> {
 
     fn pg_proc(&self, name: &str) -> Vec<ProcRow<'_>> {
         let mut rows = Builtins.pg_proc(name);
+        rows.extend(
+            crate::procs::ENGINE_PROCS
+                .iter()
+                .filter(|(n, _)| *n == name)
+                .map(|(_, r)| *r),
+        );
         rows.extend(
             self.functions
                 .iter()
